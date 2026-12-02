@@ -10,6 +10,7 @@ Everything is built on the game's own sounds and particles so it sits alongside 
 - **Game version:** DayZ 1.30 or newer
 - **Type:** server + client mod (scripts, config and a particle effect, no custom sounds)
 - **Licence:** MIT (see [LICENSE](LICENSE))
+- **Steam Workshop:** [Forest Encounters](https://steamcommunity.com/sharedfiles/filedetails/?id=3849437802)
 - **Support:** [ko-fi.com/nanidev](https://ko-fi.com/nanidev)
 
 ---
