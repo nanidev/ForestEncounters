@@ -1,5 +1,7 @@
 # Forest Encounters
 
+![Forest Encounters banner](assets/hero.jpg)
+
 A script-and-config DayZ mod that makes the forest feel alive. Birds lift off from the treeline when players walk, run, or fire through the woods, owls call at night, wolves howl in the distance, songbirds sing at dawn, crows gather over fresh kills, and twigs snap underfoot.
 
 Everything is built on the game's own sounds and particles so it sits alongside vanilla forest audio, and nearly every feature can be tuned or switched off in a server-side `Config.json`.
