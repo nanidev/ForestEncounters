@@ -1042,7 +1042,12 @@ class FEManager
         float radius = orbit.Radius * widen * Math.RandomFloat(0.9, 1.1);
         vector pos = orbit.Center + Vector(Math.Cos(angle) * radius, 0, Math.Sin(angle) * radius);
 
-        ParticleSource group = ParticleManager.GetInstance().PlayInWorld(ParticleList.FE_CARRION_CIRCLE, pos);
+        // Each burst is aimed along the ring tangent so the birds travel around the carcass.
+        // Yaw is the heading, pitch 90 lays the emitter flat.
+        float dir = 1.0;
+        if (orbit.AngleStep < 0) dir = -1.0;
+        float heading = Math.Atan2(-Math.Sin(angle) * dir, Math.Cos(angle) * dir) * Math.RAD2DEG;
+        ParticleSource group = ParticleManager.GetInstance().PlayInWorldEx(ParticleList.FE_CARRION_CIRCLE, null, pos, Vector(heading, 90, 0), true);
         if (group) group.ScaleParticleParamFromOriginal(EmitorParam.BIRTH_RATE, Math.Clamp(orbit.Emission, FEConfig.EMISSION_MIN, FEConfig.EMISSION_MAX) * fade);
 
         orbit.Angle += orbit.AngleStep;
