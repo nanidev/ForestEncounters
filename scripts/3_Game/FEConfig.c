@@ -171,6 +171,8 @@ class FEConfigData
     // Testing and logging. Debug output goes to ForestEncounters\Debug.log in the server profile folder.
     bool DebugLogging = false;
     bool TestMode = false; // Skips the speed and roll gates and uses TestCooldownSeconds
+    // Runs event requests the admin writes to test_event.txt (server\test-event.ps1). Leave off on public servers
+    bool AdminTestEvents = false;
     float TestCooldownSeconds = 15.0;
     float StatsIntervalSeconds = 30.0;
 }
