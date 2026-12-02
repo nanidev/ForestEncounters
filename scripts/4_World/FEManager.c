@@ -260,7 +260,7 @@ class FEManager
         if (!GetGame().IsServer()) return;
 
         FEConfigData cfg = FEConfig.Get();
-        FEWildlife.Get().RunTestEvent(cfg);
+        if (cfg.TestMode) FEWildlife.Get().RunTestEvent(cfg);
         if (!cfg.EnableBirdFlocks) return;
 
         CleanupCooldowns();
