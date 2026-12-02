@@ -147,8 +147,8 @@ class FEManager
     static const int FE_CARRION_CAW_MIN_DELAY_MS = 900;
     static const int FE_CARRION_CAW_MAX_DELAY_MS = 1500;
     // Each carcass has one circling formation. A burst is placed every FE_ORBIT_STEP_MS at the next of FE_ORBIT_STEPS points on the ring. It keeps going until the site expires or a scatter clears it
-    static const int FE_ORBIT_STEPS = 12;
-    static const int FE_ORBIT_STEP_MS = 1200;
+    static const int FE_ORBIT_STEPS = 24;
+    static const int FE_ORBIT_STEP_MS = 400;
     static const float FE_ORBIT_RADIUS_MIN = 8.0;
     static const float FE_ORBIT_RADIUS_MAX = 14.0;
     // Three phases. Rise: the formation climbs FE_ORBIT_RISE_BELOW metres to the flock height and widens from FE_ORBIT_START_RADIUS of its full radius over FE_ORBIT_RISE_MS. Circle: it holds the flock height and turns. Exit: in the last FE_ORBIT_EXIT_MS it climbs FE_ORBIT_EXIT_RISE metres before the birds fade. The angle holds during rise and exit, so neither one spirals
@@ -1037,7 +1037,7 @@ class FEManager
         bool turning = rise >= 1.0 && leave <= 0.0;
 
         // Small random jitter in angle and radius, so the path doesn't look mechanical
-        float angle = orbit.Angle + Math.RandomFloat(-0.2, 0.2);
+        float angle = orbit.Angle + Math.RandomFloat(-0.1, 0.1);
         float radius = orbit.Radius * widen * Math.RandomFloat(0.9, 1.1);
         vector center = orbit.Center + Vector(0, -FE_ORBIT_RISE_BELOW * (1.0 - ease) + FE_ORBIT_EXIT_RISE * leaveEase, 0);
         vector pos = center + Vector(Math.Cos(angle) * radius, 0, Math.Sin(angle) * radius);

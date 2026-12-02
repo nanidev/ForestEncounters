@@ -6,7 +6,7 @@ EffectDef {
    ShapeSize 3 1.5 3
    ConeAngle 360 30 0
    MaxNum 10
-   BirthRate 2.5
+   BirthRate 6
    BirthRateRND 0.8
    Offset 0 0 0
    Material "ForestEncounters/data/crow_flap.emat"
@@ -20,8 +20,8 @@ EffectDef {
    AirResistance 0.2
    GravityMultiply 0
    AnimFPS 3
-   LifeTime 9
-   LifeTimeRND 2
+   LifeTime 2
+   LifeTimeRND 0.5
    Color {
 	0 0.1 0.1 0.1 1 0.1 0.1 0.1
    }
@@ -31,7 +31,7 @@ EffectDef {
    Size {
 	0 0.8 1 0.9
    }
-   EffectTime 3
+   EffectTime 0.8
    Repeat 0
   }
  }
