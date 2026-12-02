@@ -1,0 +1,1097 @@
+class FESectorCooldown
+{
+    vector Position;
+    float ExpireTime;
+    
+    void FESectorCooldown(vector pos, float expireTime)
+    {
+        Position = pos;
+        ExpireTime = expireTime;
+    }
+}
+
+class FEForestCell
+{
+    bool HasForest;
+    int TreeCount = 0;
+    float ExpireTime;
+    ref array<vector> Anchors;
+
+    void FEForestCell(bool hasForest, float expireTime)
+    {
+        HasForest = hasForest;
+        ExpireTime = expireTime;
+        Anchors = new array<vector>;
+    }
+}
+
+class FECawSequence
+{
+    vector Position;
+    int Remaining;
+    int Variant;
+
+    void FECawSequence(vector pos, int count, int variant)
+    {
+        Position = pos;
+        Remaining = count;
+        Variant = variant;
+    }
+
+    void Next()
+    {
+        FEManager.Get().PlayCrowCaw(this);
+    }
+}
+
+class FECarrionOrbit
+{
+    vector Center;
+    float Radius;
+    float Angle;
+    float AngleStep;
+    float Emission;
+    float StartMs;
+    float EndMs;
+    bool Cancelled = false;
+
+    void FECarrionOrbit(vector center, float radius, float angle, float angleStep, float emission, float startMs, float endMs)
+    {
+        Center = center;
+        Radius = radius;
+        Angle = angle;
+        AngleStep = angleStep;
+        Emission = emission;
+        StartMs = startMs;
+        EndMs = endMs;
+    }
+
+    void Step()
+    {
+        FEManager.Get().PlayCarrionOrbitStep(this);
+    }
+}
+
+class FEBushRustle
+{
+    vector Position;
+
+    void FEBushRustle(vector pos)
+    {
+        Position = pos;
+    }
+
+    void Play()
+    {
+        FEManager.Get().PlayBushRustle(this);
+    }
+}
+
+class FEGunfight
+{
+    vector Origin;
+    float LastShotMs;
+    float NextTriggerMs;
+    int TriggersLeft;
+    int Misses = 0;
+    int ShooterId;
+
+    void FEGunfight(vector origin, float shotMs, int triggers, int shooterId)
+    {
+        Origin = origin;
+        LastShotMs = shotMs;
+        TriggersLeft = triggers;
+        ShooterId = shooterId;
+    }
+}
+
+class FELocationLock
+{
+    vector Origin;
+    int OwnerId;
+
+    void FELocationLock(vector origin, int ownerId)
+    {
+        Origin = origin;
+        OwnerId = ownerId;
+    }
+}
+
+class FEManager
+{
+    static const int FE_MAX_ANCHORS = 20;
+    static const int FE_MAX_CACHE_CELLS = 256;
+    static const float FE_EVENT_WINDOW_MS = 60000.0;
+
+    // Each flock plays a random number of caws, spaced by a random delay (ms).
+    // Max gap x 4 gaps keeps the whole sequence within about 1.4 s of the flock triggering
+    static const int FE_CAW_MIN_COUNT = 2;
+    static const int FE_CAW_MAX_COUNT = 5;
+    static const int FE_CAW_MIN_DELAY_MS = 200;
+    static const int FE_CAW_MAX_DELAY_MS = 350;
+
+    // Height above tree base where the flock spawns. Above the canopy and ridgelines so birds read against the sky
+    static const float FE_FLOCK_HEIGHT = 28.0;
+    // Must match the range of FE_Crow_SoundShader in config.cpp
+    static const float FE_MAX_CAW_RANGE = 800.0;
+
+    // The server picks one variant per flock and sends it to clients: burst (crows from the canopy), scatter (wide slow spread with ravens and forest crows), raven (a few large, slow birds that peel off the treeline)
+    static const int FE_VARIANT_BURST = 0;
+    static const int FE_VARIANT_SCATTER = 1;
+    static const int FE_VARIANT_RAVEN = 2;
+    static const int FE_VARIANT_COUNT = 3;
+    // Carrion flocks circle a carcass instead of fleeing. Not in the random pick (FE_VARIANT_COUNT), so only carrion sites send it
+    static const int FE_VARIANT_CARRION = 3;
+    static const int FE_CARRION_CAW_MIN_COUNT = 2;
+    static const int FE_CARRION_CAW_MAX_COUNT = 3;
+    static const int FE_CARRION_CAW_MIN_DELAY_MS = 900;
+    static const int FE_CARRION_CAW_MAX_DELAY_MS = 1500;
+    // Each carcass has one circling formation. A burst is placed every FE_ORBIT_STEP_MS at the next of FE_ORBIT_STEPS points on the ring. It keeps going until the site expires or a scatter clears it
+    static const int FE_ORBIT_STEPS = 12;
+    static const int FE_ORBIT_STEP_MS = 1200;
+    static const float FE_ORBIT_RADIUS_MIN = 8.0;
+    static const float FE_ORBIT_RADIUS_MAX = 14.0;
+    // The formation rises from FE_ORBIT_RISE_BELOW metres under the flock height and widens from FE_ORBIT_START_RADIUS of its full radius over FE_ORBIT_RISE_MS, so it doesn't appear already formed
+    static const float FE_ORBIT_RISE_BELOW = 10.0;
+    static const float FE_ORBIT_RISE_MS = 6000.0;
+    static const float FE_ORBIT_START_RADIUS = 0.3;
+    // A flock within this distance of an existing orbit extends it instead of starting another
+    static const float FE_ORBIT_MATCH_RADIUS = 5.0;
+    // Orbits whose centre is this close to a scatter point lift off. Sites are at least CARRION_MERGE_RADIUS (30 m) apart, so this only reaches one site's birds
+    static const float FE_SCATTER_CLEAR_RADIUS = 30.0;
+
+    // Bushes rustle around the tree base as the flock bursts out
+    static const int FE_RUSTLE_MIN_COUNT = 2;
+    static const int FE_RUSTLE_MAX_COUNT = 4;
+    static const int FE_RUSTLE_SPREAD_MS = 1500;
+    static const float FE_RUSTLE_RADIUS = 10.0;
+
+    // Gunfights running at once. Timing and per-minute limits are in FEConfig
+    static const int FE_GUNFIGHT_MAX_CONCURRENT = 4;
+    // Location locks kept at once. The oldest is dropped when full, which bounds the per-shot check cost
+    static const int FE_LOCATION_LOCK_MAX = 12;
+
+    private static ref FEManager m_Instance;
+    private ref array<ref FESectorCooldown> m_Cooldowns;
+    private ref map<int, ref FEForestCell> m_ForestCache;
+    private ref array<float> m_EventTimes;
+    private ref array<ref FECawSequence> m_CawSequences;
+    // Circling carrion orbits still running, so a scatter can stop them
+    private ref array<ref FECarrionOrbit> m_CarrionOrbits;
+    private ref array<ref FEBushRustle> m_Rustles;
+    private ref array<ref FEGunfight> m_Gunfights;
+    // Gunfire flocks use their own budget so they don't share MaxEventsPerMinute with normal flocks
+    private ref array<float> m_GunfireTimes;
+    // Every gunfire tree query (hit or miss) is recorded here, so the check cap limits server load
+    private ref array<float> m_GunfireCheckTimes;
+    // Reused each scan so the player list isn't reallocated every tick
+    private ref array<Man> m_ScanPlayers;
+    // Time (ms) until each shooter can start a new gunfight, keyed by player id
+    private ref map<int, float> m_GunfightLockUntil;
+    // Time (ms) each player started their current continuous sprint, keyed by player id
+    private ref map<int, float> m_SprintStart;
+    // Time (ms) before which a player won't get another hint, keyed by player id
+    private ref map<int, float> m_HintNextMs;
+    // Spots where a gunfight started. New gunfights can't start near them until the owner moves away
+    private ref array<ref FELocationLock> m_LocationLocks;
+
+    // Counters for the periodic stats line, reset each interval
+    int m_Scans = 0;
+    int m_SkipSpeed = 0;
+    int m_SkipRoll = 0;
+    int m_SkipSprint = 0;
+    int m_NoForest = 0;
+    int m_OnCooldown = 0;
+    int m_OverBudget = 0;
+    int m_Triggers = 0;
+    int m_Gunshots = 0;
+    int m_RpcSent = 0;
+    int m_GunfightsStarted = 0;
+    int m_GunfireTriggers = 0;
+    int m_SilencedSkipped = 0;
+    int m_GunfightLocked = 0;
+    int m_LocationLocked = 0;
+    int m_GunfireChecks = 0;
+    int m_GunfireCapSkipped = 0;
+    int m_PredatorSkipped = 0;
+    float m_LastStatsTime = 0;
+    
+    void FEManager()
+    {
+        m_Cooldowns = new array<ref FESectorCooldown>;
+        m_ForestCache = new map<int, ref FEForestCell>;
+        m_EventTimes = new array<float>;
+        m_CawSequences = new array<ref FECawSequence>;
+        m_CarrionOrbits = new array<ref FECarrionOrbit>;
+        m_Rustles = new array<ref FEBushRustle>;
+        m_Gunfights = new array<ref FEGunfight>;
+        m_GunfireTimes = new array<float>;
+        m_GunfireCheckTimes = new array<float>;
+        m_ScanPlayers = new array<Man>;
+        m_GunfightLockUntil = new map<int, float>;
+        m_SprintStart = new map<int, float>;
+        m_HintNextMs = new map<int, float>;
+        m_LocationLocks = new array<ref FELocationLock>;
+    }
+    
+    static FEManager Get()
+    {
+        if (!m_Instance)
+        {
+            m_Instance = new FEManager();
+        }
+        return m_Instance;
+    }
+    
+    // Presets are fixed values, so a typo can't turn flocks off or flood the server. Unknown names fall back to medium
+    float GetFrequency(FEConfigData cfg)
+    {
+        string level = cfg.FlockFrequency;
+        level.ToLower();
+        if (level == "low") return 0.5;
+        if (level == "high") return 2.0;
+        return 1.0;
+    }
+
+    // --- SERVER SIDE ---
+    
+    void OnServerTick()
+    {
+        if (!GetGame().IsServer()) return;
+
+        FEConfigData cfg = FEConfig.Get();
+        FEWildlife.Get().RunTestEvent(cfg);
+        if (!cfg.EnableBirdFlocks) return;
+
+        CleanupCooldowns();
+        CleanupPlayerTimers();
+        FlushStats(cfg);
+
+        m_ScanPlayers.Clear();
+        GetGame().GetPlayers(m_ScanPlayers);
+        float envMult = GetAmbientEnvironmentMultiplier(cfg);
+        float fogBonus = GetFogBonus(cfg);
+        int hour = FEWildlife.GetWorldHour();
+        FEWildlife.Get().TickCarrion(cfg);
+
+        for (int i = 0; i < m_ScanPlayers.Count(); i++)
+        {
+            PlayerBase player = PlayerBase.Cast(m_ScanPlayers[i]);
+            if (!player || !player.IsAlive() || !player.GetIdentity()) continue;
+            m_Scans++;
+
+            float speed = GetVelocity(player).Length();
+            int playerId = player.GetIdentity().GetPlayerId();
+            float nowMs = GetGame().GetTime();
+            bool sprinting = speed >= cfg.SprintSpeed;
+
+            // The sprint clock only runs during continuous sprinting
+            if (!sprinting && m_SprintStart.Contains(playerId)) m_SprintStart.Remove(playerId);
+
+            // Wildlife features (owls, wolves, stick snaps) run before the speed gates. Stick snaps check their own speed
+            FEWildlife.Get().TickPlayer(player, speed, nowMs, hour, cfg);
+
+            // Loudness tiers. Test mode skips these gates.
+            float chanceMult = 1.0;
+            if (!cfg.TestMode)
+            {
+                // Standing still is silent
+                if (speed < cfg.StillSpeed)
+                {
+                    m_SkipSpeed++;
+                    continue;
+                }
+
+                if (speed < cfg.MinSpeedToTrigger)
+                {
+                    chanceMult = cfg.SneakChanceMultiplier;
+                }
+                else if (sprinting)
+                {
+                    if (!m_SprintStart.Contains(playerId)) m_SprintStart.Set(playerId, nowMs);
+                    float sprintMs = nowMs - m_SprintStart.Get(playerId);
+                    float minSprintMs = cfg.MinSprintSeconds * 1000.0;
+                    if (sprintMs < minSprintMs)
+                    {
+                        m_SkipSprint++;
+                        continue;
+                    }
+                    chanceMult = cfg.SprintChanceMultiplier;
+                }
+
+                // Roll RNG before doing expensive spatial object queries
+                float chance = cfg.BaseTriggerChance * GetFrequency(cfg);
+                chance = Math.Clamp(chance * chanceMult * envMult + fogBonus, 0.0, 1.0);
+                if (Math.RandomFloat01() > chance)
+                {
+                    m_SkipRoll++;
+                    continue;
+                }
+            }
+
+            // Wolves and bears nearby keep the birds quiet. Checked after the roll, so the area query runs only for rolls that passed
+            if (cfg.PredatorsSuppressFlocks && IsPredatorNearby(player.GetPosition(), cfg.PredatorAvoidRadius))
+            {
+                m_PredatorSkipped++;
+                continue;
+            }
+
+            string result = TryTriggerNearPosition(player.GetPosition());
+            if (result == "triggered")
+            {
+                // Each flock restarts the sprint clock, so the next sprint trigger needs another full MinSprintSeconds
+                if (m_SprintStart.Contains(playerId)) m_SprintStart.Remove(playerId);
+                SendHint(playerId, cfg, "Birds burst out of the treeline");
+            }
+            if (cfg.TestMode) FELog.Write("test check " + player.GetPosition().ToString() + ": " + result);
+        }
+
+        FEWildlife.Get().EndScan(GetGame().GetTime());
+    }
+    
+    // shooterId is the player who fired, or -1 if unknown. Each shooter can only start a gunfight once per cooldown
+    void OnGunshotFired(vector shotPos, bool silenced, int shooterId)
+    {
+        if (!GetGame().IsServer()) return;
+
+        FEConfigData cfg = FEConfig.Get();
+        if (!cfg.EnableBirdFlocks) return;
+
+        m_Gunshots++;
+
+        // Suppressed shots only sometimes count, so they start fewer gunfights
+        if (silenced && Math.RandomFloat01() > cfg.SilencedShotChance)
+        {
+            m_SilencedSkipped++;
+            return;
+        }
+
+        // A shot close to a recent gunfight joins it. Joining doesn't add flocks, so the fight keeps its planned size
+        float nowMs = GetGame().GetTime();
+        float quietMs = cfg.GunfightQuietSeconds * 1000.0;
+        for (int i = 0; i < m_Gunfights.Count(); i++)
+        {
+            FEGunfight active = m_Gunfights[i];
+            if (nowMs - active.LastShotMs <= quietMs && vector.Distance(shotPos, active.Origin) <= cfg.GunfightJoinRadius)
+            {
+                active.LastShotMs = nowMs;
+                if (cfg.TestMode) FELog.Write("test gunshot joined gunfight at " + active.Origin.ToString());
+                return;
+            }
+        }
+        if (shooterId >= 0)
+        {
+            float lockUntil;
+            if (m_GunfightLockUntil.Find(shooterId, lockUntil) && nowMs < lockUntil)
+            {
+                m_GunfightLocked++;
+                return;
+            }
+        }
+        if (cfg.EnableLocationCooldown)
+        {
+            PruneLocationLocks(cfg);
+            if (IsLocationLocked(shotPos, cfg))
+            {
+                m_LocationLocked++;
+                if (cfg.TestMode) FELog.Write("test gunshot blocked by location lock at " + shotPos.ToString());
+                return;
+            }
+        }
+        if (m_Gunfights.Count() >= FE_GUNFIGHT_MAX_CONCURRENT) return;
+        if (shooterId >= 0) m_GunfightLockUntil.Set(shooterId, nowMs + cfg.GunfightPlayerCooldownSeconds * 1000.0);
+        if (cfg.EnableLocationCooldown && shooterId >= 0) AddLocationLock(shotPos, shooterId);
+
+        int triggers = Math.RandomIntInclusive(cfg.GunfightMinTriggers, cfg.GunfightMaxTriggers);
+        FEGunfight fight = new FEGunfight(shotPos, nowMs, triggers, shooterId);
+        fight.NextTriggerMs = nowMs + cfg.GunfightFirstFlockDelayMs;
+        m_Gunfights.Insert(fight);
+        m_GunfightsStarted++;
+        FELog.Write("gunfight started at " + shotPos.ToString() + " flocks=" + triggers);
+    }
+
+    // Drops locks whose owner left, died, or moved at least LocationResetDistance from the spot
+    private void PruneLocationLocks(FEConfigData cfg)
+    {
+        if (m_LocationLocks.Count() == 0) return;
+        array<Man> players = new array<Man>;
+        GetGame().GetPlayers(players);
+        for (int i = m_LocationLocks.Count() - 1; i >= 0; i--)
+        {
+            FELocationLock spot = m_LocationLocks[i];
+            PlayerBase owner = null;
+            for (int p = 0; p < players.Count(); p++)
+            {
+                PlayerBase candidate = PlayerBase.Cast(players[p]);
+                if (candidate && candidate.GetIdentity() && candidate.GetIdentity().GetPlayerId() == spot.OwnerId)
+                {
+                    owner = candidate;
+                    break;
+                }
+            }
+            if (!owner || !owner.IsAlive() || vector.Distance(owner.GetPosition(), spot.Origin) >= cfg.LocationResetDistance)
+                m_LocationLocks.Remove(i);
+        }
+    }
+
+    private bool IsLocationLocked(vector pos, FEConfigData cfg)
+    {
+        for (int i = 0; i < m_LocationLocks.Count(); i++)
+        {
+            if (vector.Distance(pos, m_LocationLocks[i].Origin) <= cfg.LocationCooldownRadius) return true;
+        }
+        return false;
+    }
+
+    private void AddLocationLock(vector pos, int ownerId)
+    {
+        if (m_LocationLocks.Count() >= FE_LOCATION_LOCK_MAX) m_LocationLocks.Remove(0);
+        m_LocationLocks.Insert(new FELocationLock(pos, ownerId));
+    }
+
+    string TryTriggerNearPosition(vector originPos)
+    {
+        FEConfigData cfg = FEConfig.Get();
+        if (IsOnCooldown(originPos, cfg.SectorGridSize))
+        {
+            m_OnCooldown++;
+            return "cooldown";
+        }
+        if (!HasEventBudget(m_EventTimes, cfg.MaxEventsPerMinute))
+        {
+            m_OverBudget++;
+            return "event budget used";
+        }
+        
+        FEForestCell cell = GetForestCell(originPos, cfg);
+        if (!cell.HasForest || cell.Anchors.Count() == 0)
+        {
+            m_NoForest++;
+            return "no forest (trees=" + cell.TreeCount + ")";
+        }
+        
+        // Pick a random tree from the detected forest cluster
+        vector spawnPos = cell.Anchors.GetRandomElement() + Vector(0, FE_FLOCK_HEIGHT, 0); // Above the canopy so the flock shows over the treeline
+        
+        RecordEvent(m_EventTimes);
+        float cooldown = cfg.SectorCooldownSeconds / GetFrequency(cfg);
+        if (cfg.TestMode) cooldown = cfg.TestCooldownSeconds;
+        AddCooldown(spawnPos, cooldown);
+        m_Triggers++;
+        EmitFlock(spawnPos, cfg, "ambient trees=" + cell.TreeCount);
+        return "triggered";
+    }
+    
+    // Logs counts since the last flush so a quiet log still shows the scanner is running
+    private void FlushStats(FEConfigData cfg)
+    {
+        float now = GetGame().GetTime();
+        float elapsedMs = now - m_LastStatsTime;
+        float intervalMs = cfg.StatsIntervalSeconds * 1000.0;
+        if (elapsedMs < intervalMs) return;
+        m_LastStatsTime = now;
+
+        string msg = "stats:";
+        msg += " scans=" + m_Scans;
+        msg += " skipSpeed=" + m_SkipSpeed;
+        msg += " skipRoll=" + m_SkipRoll;
+        msg += " skipSprint=" + m_SkipSprint;
+        msg += " noForest=" + m_NoForest;
+        msg += " cooldown=" + m_OnCooldown;
+        msg += " overBudget=" + m_OverBudget;
+        msg += " triggers=" + m_Triggers;
+        msg += " gunshots=" + m_Gunshots;
+        msg += " gunfightsStarted=" + m_GunfightsStarted;
+        msg += " gunfightsActive=" + m_Gunfights.Count();
+        msg += " gunfireTriggers=" + m_GunfireTriggers;
+        msg += " silencedSkipped=" + m_SilencedSkipped;
+        msg += " gunfightLocked=" + m_GunfightLocked;
+        msg += " locationLocked=" + m_LocationLocked;
+        msg += " gunfireChecks=" + m_GunfireChecks;
+        msg += " gunfireCapSkipped=" + m_GunfireCapSkipped;
+        msg += " predatorSkipped=" + m_PredatorSkipped;
+        msg += FEWildlife.Get().TakeStats();
+        msg += " rpcsSent=" + m_RpcSent;
+        FELog.Write(msg);
+
+        m_Scans = 0;
+        m_SkipSpeed = 0;
+        m_SkipRoll = 0;
+        m_SkipSprint = 0;
+        m_NoForest = 0;
+        m_OnCooldown = 0;
+        m_OverBudget = 0;
+        m_Triggers = 0;
+        m_Gunshots = 0;
+        m_RpcSent = 0;
+        m_GunfightsStarted = 0;
+        m_GunfireTriggers = 0;
+        m_SilencedSkipped = 0;
+        m_GunfightLocked = 0;
+        m_LocationLocked = 0;
+        m_GunfireChecks = 0;
+        m_GunfireCapSkipped = 0;
+        m_PredatorSkipped = 0;
+    }
+
+    // Grid key for a position. Shared by the forest cache and the wildlife per-player cell tracking
+    int GetCellKey(vector pos, float gridSize)
+    {
+        int cx = Math.Floor(pos[0] / gridSize);
+        int cz = Math.Floor(pos[2] / gridSize);
+        return (cx + 1000) * 10000 + (cz + 1000);
+    }
+
+    FEForestCell GetForestCell(vector pos, FEConfigData cfg)
+    {
+        int key = GetCellKey(pos, cfg.SectorGridSize);
+        float now = GetGame().GetTime();
+
+        if (m_ForestCache.Contains(key))
+        {
+            FEForestCell cached = m_ForestCache.Get(key);
+            if (now < cached.ExpireTime) return cached;
+        }
+
+        if (m_ForestCache.Count() >= FE_MAX_CACHE_CELLS)
+            m_ForestCache.Clear();
+
+        array<Object> trees = new array<Object>;
+        bool hasForest = FindForestTrees(pos, cfg.ForestCheckRadius, cfg.MinTreesForForest, trees);
+        float cacheMs = cfg.ForestCacheSeconds * 1000.0;
+        FEForestCell cell = new FEForestCell(hasForest, now + cacheMs);
+        cell.TreeCount = trees.Count();
+        if (hasForest)
+        {
+            for (int i = 0; i < trees.Count() && i < FE_MAX_ANCHORS; i++)
+            {
+                cell.Anchors.Insert(trees[i].GetPosition());
+            }
+        }
+
+        m_ForestCache.Set(key, cell);
+        return cell;
+    }
+
+    bool HasEventBudget(array<float> eventTimes, int maxPerMinute)
+    {
+        float now = GetGame().GetTime();
+        for (int i = eventTimes.Count() - 1; i >= 0; i--)
+        {
+            if (now - eventTimes[i] >= FE_EVENT_WINDOW_MS)
+                eventTimes.Remove(i);
+        }
+        return eventTimes.Count() < maxPerMinute;
+    }
+
+    void RecordEvent(array<float> eventTimes)
+    {
+        eventTimes.Insert(GetGame().GetTime());
+    }
+
+    private bool FindForestTrees(vector pos, float radius, int minTrees, out array<Object> outTrees)
+    {
+        array<Object> nearbyObjects = new array<Object>;
+        array<CargoBase> proxyCargos = new array<CargoBase>;
+        GetGame().GetObjectsAtPosition3D(pos, radius, nearbyObjects, proxyCargos);
+        
+        for (int i = 0; i < nearbyObjects.Count(); i++)
+        {
+            Object obj = nearbyObjects[i];
+            if (!obj) continue;
+            
+            if (obj.IsInherited(TreeHard) || obj.IsInherited(TreeSoft))
+            {
+                outTrees.Insert(obj);
+            }
+        }
+        
+        return outTrees.Count() >= minTrees;
+    }
+    
+    private bool IsOnCooldown(vector pos, float gridRadius)
+    {
+        for (int i = 0; i < m_Cooldowns.Count(); i++)
+        {
+            if (vector.Distance(pos, m_Cooldowns[i].Position) < gridRadius)
+                return true;
+        }
+        return false;
+    }
+    
+    private void AddCooldown(vector pos, float durationSec)
+    {
+        float expire = GetGame().GetTime() + (durationSec * 1000.0);
+        m_Cooldowns.Insert(new FESectorCooldown(pos, expire));
+    }
+    
+    private void CleanupCooldowns()
+    {
+        float now = GetGame().GetTime();
+        for (int i = m_Cooldowns.Count() - 1; i >= 0; i--)
+        {
+            if (now >= m_Cooldowns[i].ExpireTime)
+            {
+                m_Cooldowns.Remove(i);
+            }
+        }
+    }
+    
+    // Drops expired per-player timers so the maps don't keep an entry for every player who has ever fired or been hinted
+    private void CleanupPlayerTimers()
+    {
+        float now = GetGame().GetTime();
+        CleanupExpiredTimers(m_GunfightLockUntil, now);
+        CleanupExpiredTimers(m_HintNextMs, now);
+    }
+
+    private void CleanupExpiredTimers(map<int, float> timers, float now)
+    {
+        array<int> expired = new array<int>;
+        for (int i = 0; i < timers.Count(); i++)
+        {
+            if (now >= timers.GetElement(i)) expired.Insert(timers.GetKey(i));
+        }
+        for (int e = 0; e < expired.Count(); e++)
+        {
+            timers.Remove(expired[e]);
+        }
+    }
+
+    // Scales the ambient chance by time of day, season and rain. Gunfire is not affected
+    private float GetAmbientEnvironmentMultiplier(FEConfigData cfg)
+    {
+        float mult = 1.0;
+
+        int year;
+        int month;
+        int day;
+        int hour;
+        int minute;
+        GetGame().GetWorld().GetDate(year, month, day, hour, minute);
+        if ((hour >= 5 && hour <= 7) || (hour >= 18 && hour <= 20)) mult *= cfg.DawnDuskChanceMultiplier;
+        else if (hour >= 21 || hour <= 4) mult *= cfg.NightChanceMultiplier;
+
+        if (month == 12 || month <= 2) mult *= cfg.WinterChanceMultiplier;
+        else if (month >= 6 && month <= 8) mult *= cfg.SummerChanceMultiplier;
+
+        if (GetGame().GetWeather())
+        {
+            float rain = Math.Clamp(GetGame().GetWeather().GetRain().GetActual(), 0.0, 1.0);
+            mult *= Math.Lerp(1.0, cfg.RainChanceMultiplier, rain);
+        }
+        return mult;
+    }
+
+    // Fog adds to the chance instead of multiplying it, so foggy nights don't cancel out the other reductions
+    private float GetFogBonus(FEConfigData cfg)
+    {
+        if (!GetGame().GetWeather()) return 0.0;
+        float fog = Math.Clamp(GetGame().GetWeather().GetFog().GetActual(), 0.0, 1.0);
+        return cfg.FogChanceBonus * fog;
+    }
+
+    // True if a living wolf or bear is within radius of pos
+    private bool IsPredatorNearby(vector pos, float radius)
+    {
+        array<Object> nearby = new array<Object>;
+        array<CargoBase> proxyCargos = new array<CargoBase>;
+        GetGame().GetObjectsAtPosition3D(pos, radius, nearby, proxyCargos);
+
+        for (int i = 0; i < nearby.Count(); i++)
+        {
+            Object obj = nearby[i];
+            if (!obj) continue;
+            if (!obj.IsInherited(Animal_CanisLupus) && !obj.IsInherited(Animal_UrsusArctos)) continue;
+
+            EntityAI animal = EntityAI.Cast(obj);
+            if (animal && animal.IsAlive()) return true;
+        }
+        return false;
+    }
+
+    private PlayerBase FindPlayerById(int playerId)
+    {
+        array<Man> players = new array<Man>;
+        GetGame().GetPlayers(players);
+        for (int i = 0; i < players.Count(); i++)
+        {
+            PlayerBase player = PlayerBase.Cast(players[i]);
+            if (player && player.GetIdentity() && player.GetIdentity().GetPlayerId() == playerId) return player;
+        }
+        return null;
+    }
+
+    // Sends one short notification to the player who caused a flock. Off unless PlayerHints is on, at most once per PlayerHintCooldownSeconds
+    private void SendHint(int playerId, FEConfigData cfg, string text)
+    {
+        if (!cfg.PlayerHints || playerId < 0) return;
+
+        float nowMs = GetGame().GetTime();
+        float nextAllowed;
+        if (m_HintNextMs.Find(playerId, nextAllowed) && nowMs < nextAllowed) return;
+
+        PlayerBase target = FindPlayerById(playerId);
+        if (!target) return;
+        m_HintNextMs.Set(playerId, nowMs + cfg.PlayerHintCooldownSeconds * 1000.0);
+
+        ScriptRPC rpc = new ScriptRPC();
+        rpc.Write(text);
+        rpc.Send(target, FERPC.HINT, true, target.GetIdentity());
+    }
+
+    // Called every GunfightTickMs. Each gunfight plays its next flock once its gap is up
+    void OnGunfightTick()
+    {
+        if (!GetGame().IsServer()) return;
+        if (m_Gunfights.Count() == 0) return;
+
+        FEConfigData cfg = FEConfig.Get();
+        if (!cfg.EnableBirdFlocks) return;
+
+        float nowMs = GetGame().GetTime();
+        float quietMs = cfg.GunfightQuietSeconds * 1000.0;
+        for (int i = m_Gunfights.Count() - 1; i >= 0; i--)
+        {
+            FEGunfight fight = m_Gunfights[i];
+
+            // No recent shots means the fight is over, so any flocks still planned are dropped
+            if (nowMs - fight.LastShotMs > quietMs)
+            {
+                m_Gunfights.Remove(i);
+                continue;
+            }
+
+            if (nowMs < fight.NextTriggerMs) continue;
+
+            if (TryGunfireTrigger(fight.Origin, cfg))
+            {
+                fight.TriggersLeft--;
+                fight.Misses = 0;
+                fight.NextTriggerMs = nowMs + GetGunfightGapMs(cfg);
+                SendHint(fight.ShooterId, cfg, "Gunfire startled the birds in the woods");
+            }
+            else
+            {
+                fight.Misses++;
+                fight.NextTriggerMs = nowMs + cfg.GunfightRetryDelayMs;
+            }
+
+            if (fight.TriggersLeft <= 0 || fight.Misses >= cfg.GunfightMaxMisses)
+            {
+                m_Gunfights.Remove(i);
+            }
+        }
+    }
+
+    private float GetGunfightGapMs(FEConfigData cfg)
+    {
+        return Math.RandomFloat(cfg.GunfightMinGapSeconds, cfg.GunfightMaxGapSeconds) * 1000.0;
+    }
+
+    // Gunfire picks a random point in range of the shooter and needs woods there. It skips the sector cooldown and uses its own budget
+    private bool TryGunfireTrigger(vector origin, FEConfigData cfg)
+    {
+        float angle = Math.RandomFloat(0, Math.PI2);
+        float dist = Math.RandomFloat(cfg.GunshotMinDistance, cfg.GunshotMaxDistance);
+        vector checkPos = origin + Vector(Math.Cos(angle) * dist, 0, Math.Sin(angle) * dist);
+        checkPos[1] = GetGame().SurfaceY(checkPos[0], checkPos[2]);
+
+        if (!HasEventBudget(m_GunfireTimes, cfg.GunfireMaxPerMinute))
+        {
+            m_OverBudget++;
+            return false;
+        }
+
+        // Every check costs a tree query, hit or miss, so checks get their own per-minute cap
+        if (!HasEventBudget(m_GunfireCheckTimes, cfg.GunfireChecksPerMinute))
+        {
+            m_GunfireCapSkipped++;
+            return false;
+        }
+        RecordEvent(m_GunfireCheckTimes);
+        m_GunfireChecks++;
+
+        // Trees are queried directly (not cached) so each gunfire check sees the current area
+        array<Object> trees = new array<Object>;
+        if (!FindForestTrees(checkPos, cfg.ForestCheckRadius, cfg.MinTreesForForest, trees))
+        {
+            m_NoForest++;
+            if (cfg.TestMode) FELog.Write("test gunfire check " + checkPos.ToString() + ": no forest");
+            return false;
+        }
+
+        // The flock starts from the tree closest to the shooter, so it reads as coming from the nearby woods
+        vector treePos = trees[0].GetPosition();
+        float nearest = vector.Distance(origin, treePos);
+        for (int t = 1; t < trees.Count(); t++)
+        {
+            vector candidate = trees[t].GetPosition();
+            float candidateDist = vector.Distance(origin, candidate);
+            if (candidateDist < nearest)
+            {
+                nearest = candidateDist;
+                treePos = candidate;
+            }
+        }
+
+        vector spawnPos = treePos + Vector(0, FE_FLOCK_HEIGHT, 0);
+        RecordEvent(m_GunfireTimes);
+        m_GunfireTriggers++;
+        EmitFlock(spawnPos, cfg, "gunfire trees=" + trees.Count());
+        return true;
+    }
+
+    // Picks a variant and sends the flock to players in range. Returns how many players were sent the event
+    int EmitFlock(vector spawnPos, FEConfigData cfg, string source, int forcedVariant = -1, float remainingMs = 0)
+    {
+        float reachMeters = Math.Clamp(cfg.NetworkBroadcastRadius, 50.0, FE_MAX_CAW_RANGE);
+        int variant = Math.RandomInt(0, FE_VARIANT_COUNT);
+        if (forcedVariant >= 0) variant = forcedVariant;
+        int sent = BroadcastBirdEvent(spawnPos, reachMeters, variant, remainingMs);
+        m_RpcSent += sent;
+        FELog.Write("TRIGGER " + source + " spawn=" + spawnPos.ToString() + " variant=" + variant + " receivers=" + sent);
+        return sent;
+    }
+
+    private int BroadcastBirdEvent(vector spawnPos, float broadcastRadius, int variant, float remainingMs)
+    {
+        array<Man> players = new array<Man>;
+        GetGame().GetPlayers(players);
+        
+        bool debugLogging = FEConfig.Get().DebugLogging;
+        float emissionStrength = Math.Clamp(FEConfig.Get().EmissionStrength, FEConfig.EMISSION_MIN, FEConfig.EMISSION_MAX);
+        int sent = 0;
+
+        for (int i = 0; i < players.Count(); i++)
+        {
+            PlayerBase player = PlayerBase.Cast(players[i]);
+            if (!player || !player.GetIdentity()) continue;
+
+            if (vector.Distance(player.GetPosition(), spawnPos) <= broadcastRadius)
+            {
+                ScriptRPC rpc = new ScriptRPC();
+                rpc.Write(spawnPos);
+                rpc.Write(debugLogging);
+                rpc.Write(variant);
+                rpc.Write(emissionStrength);
+                rpc.Write(remainingMs);
+                rpc.Send(player, FERPC.TRIGGER_BIRDS, true, player.GetIdentity());
+                sent++;
+            }
+        }
+        return sent;
+    }
+    
+    // --- CLIENT SIDE ---
+    
+    void PlayBirdEffectsClient(vector spawnPos, bool debugLogging, int variant, float emissionStrength, float remainingMs)
+    {
+        if (GetGame().IsDedicatedServer()) return;
+
+        // Clients have no config file, so they take the server's logging flag from each event
+        FEConfig.Get().DebugLogging = debugLogging;
+
+        if (variant == FE_VARIANT_CARRION)
+        {
+            PlayCarrionFeeding(spawnPos, emissionStrength, remainingMs);
+            FELog.Write("client carrion flock at " + spawnPos.ToString());
+            return;
+        }
+
+        // 1. Spawn custom fleeing bird flock particle
+        int particleId = ParticleList.FE_FLEEING_BIRDS;
+        if (variant == FE_VARIANT_SCATTER) particleId = ParticleList.FE_FLEEING_BIRDS_SCATTER;
+        else if (variant == FE_VARIANT_RAVEN) particleId = ParticleList.FE_FLEEING_BIRDS_RAVEN;
+        ParticleSource birds = ParticleManager.GetInstance().PlayInWorld(particleId, spawnPos);
+        if (birds) birds.ScaleParticleParamFromOriginal(EmitorParam.BIRTH_RATE, Math.Clamp(emissionStrength, FEConfig.EMISSION_MIN, FEConfig.EMISSION_MAX));
+        FELog.Write("client flock variant=" + variant + " emission=" + emissionStrength.ToString());
+
+        // 2. Start a random sequence of caws; the first plays now, the rest are scheduled
+        int count = Math.RandomIntInclusive(FE_CAW_MIN_COUNT, FE_CAW_MAX_COUNT);
+        FECawSequence seq = new FECawSequence(spawnPos, count, variant);
+        m_CawSequences.Insert(seq);
+        seq.Next();
+
+        // 3. Bushes rustle near the tree base at staggered times, so the flock reads as fleeing cover
+        vector groundPos = spawnPos;
+        groundPos[1] = spawnPos[1] - FE_FLOCK_HEIGHT;
+        int rustleCount = Math.RandomIntInclusive(FE_RUSTLE_MIN_COUNT, FE_RUSTLE_MAX_COUNT);
+        for (int r = 0; r < rustleCount; r++)
+        {
+            float angle = Math.RandomFloat(0, Math.PI2);
+            float dist = Math.RandomFloat(2.0, FE_RUSTLE_RADIUS);
+            vector rustlePos = groundPos + Vector(Math.Cos(angle) * dist, 0, Math.Sin(angle) * dist);
+            rustlePos[1] = GetGame().SurfaceY(rustlePos[0], rustlePos[2]);
+
+            FEBushRustle rustle = new FEBushRustle(rustlePos);
+            m_Rustles.Insert(rustle);
+            int rustleDelayMs = Math.RandomInt(0, FE_RUSTLE_SPREAD_MS);
+            GetGame().GetCallQueue(CALL_CATEGORY_SYSTEM).CallLater(rustle.Play, rustleDelayMs, false);
+        }
+
+        // 4. A tree creak as the flock takes off, so the birds read as startled from the trees
+        EffectSound creak = SEffectManager.PlaySound("FE_Takeoff_SoundSet", groundPos);
+        if (creak) creak.SetSoundAutodestroy(true);
+
+        FELog.Write("client flock at " + spawnPos.ToString() + " caws=" + count + " variant=" + variant);
+    }
+
+    void PlayCrowCaw(FECawSequence seq)
+    {
+        EffectSound sound = SEffectManager.PlaySound(GetCawSoundSet(seq.Variant), seq.Position);
+        if (sound) sound.SetSoundAutodestroy(true);
+
+        seq.Remaining--;
+        string soundState = "missing";
+        if (sound) soundState = "ok";
+        FELog.Write("caw left=" + seq.Remaining + " sound=" + soundState);
+
+        if (seq.Remaining <= 0)
+        {
+            m_CawSequences.RemoveItem(seq);
+            return;
+        }
+
+        int delayMs = Math.RandomInt(FE_CAW_MIN_DELAY_MS, FE_CAW_MAX_DELAY_MS);
+        if (seq.Variant == FE_VARIANT_CARRION) delayMs = Math.RandomInt(FE_CARRION_CAW_MIN_DELAY_MS, FE_CARRION_CAW_MAX_DELAY_MS);
+        GetGame().GetCallQueue(CALL_CATEGORY_SYSTEM).CallLater(seq.Next, delayMs, false);
+    }
+
+    // Carrion birds don't flush from the trees, so there is no take-off creak, bush rustle, or flee particle. They call a few times and circle the carcass
+    private void PlayCarrionFeeding(vector spawnPos, float emissionStrength, float remainingMs)
+    {
+        int count = Math.RandomIntInclusive(FE_CARRION_CAW_MIN_COUNT, FE_CARRION_CAW_MAX_COUNT);
+        FECawSequence seq = new FECawSequence(spawnPos, count, FE_VARIANT_CARRION);
+        m_CawSequences.Insert(seq);
+        seq.Next();
+
+        // One formation per carcass. Later flocks only move its end time, so the circling doesn't restart
+        float nowMs = GetGame().GetTime();
+        float endMs = nowMs + remainingMs;
+        for (int i = 0; i < m_CarrionOrbits.Count(); i++)
+        {
+            FECarrionOrbit existing = m_CarrionOrbits[i];
+            if (vector.Distance(existing.Center, spawnPos) <= FE_ORBIT_MATCH_RADIUS)
+            {
+                existing.EndMs = endMs;
+                return;
+            }
+        }
+
+        // Each formation picks its own turn direction, so circles don't all rotate the same way
+        float angleStep = Math.PI2 / FE_ORBIT_STEPS;
+        if (Math.RandomFloat01() < 0.5) angleStep = -angleStep;
+        float radius = Math.RandomFloat(FE_ORBIT_RADIUS_MIN, FE_ORBIT_RADIUS_MAX);
+        float startAngle = Math.RandomFloat(0, Math.PI2);
+        FECarrionOrbit orbit = new FECarrionOrbit(spawnPos, radius, startAngle, angleStep, emissionStrength, nowMs, endMs);
+        m_CarrionOrbits.Insert(orbit);
+        PlayCarrionOrbitStep(orbit);
+    }
+
+    // Server sends this when a player walks up to a carcass. Circling birds lift off, the flee effect plays at the carcass and ravens call. Birds return after the server's quiet period
+    void PlayCarrionScatter(vector pos, bool debugLogging)
+    {
+        if (GetGame().IsDedicatedServer()) return;
+
+        FEConfig.Get().DebugLogging = debugLogging;
+        int cleared = 0;
+        for (int i = m_CarrionOrbits.Count() - 1; i >= 0; i--)
+        {
+            FECarrionOrbit orbit = m_CarrionOrbits[i];
+            if (vector.Distance(orbit.Center, pos) > FE_SCATTER_CLEAR_RADIUS) continue;
+            orbit.Cancelled = true;
+            m_CarrionOrbits.Remove(i);
+            cleared++;
+        }
+
+        ParticleManager.GetInstance().PlayInWorld(ParticleList.FE_FLEEING_BIRDS, pos);
+
+        FECawSequence seq = new FECawSequence(pos, 2, FE_VARIANT_RAVEN);
+        m_CawSequences.Insert(seq);
+        seq.Next();
+
+        FELog.Write("carrion scatter at " + pos.ToString() + " orbits=" + cleared);
+    }
+
+    void PlayCarrionOrbitStep(FECarrionOrbit orbit)
+    {
+        if (orbit.Cancelled) return;
+
+        float nowMs = GetGame().GetTime();
+        if (nowMs >= orbit.EndMs)
+        {
+            orbit.Cancelled = true;
+            m_CarrionOrbits.RemoveItem(orbit);
+            return;
+        }
+
+        // Ease-in-out, so the rise and widening start and settle without a jump
+        float rise = Math.Clamp((nowMs - orbit.StartMs) / FE_ORBIT_RISE_MS, 0.0, 1.0);
+        float ease = rise * rise * (3.0 - 2.0 * rise);
+        float widen = FE_ORBIT_START_RADIUS + (1.0 - FE_ORBIT_START_RADIUS) * ease;
+
+        // Small random jitter in angle and radius, so the path doesn't look mechanical
+        float angle = orbit.Angle + Math.RandomFloat(-0.2, 0.2);
+        float radius = orbit.Radius * widen * Math.RandomFloat(0.9, 1.1);
+        vector center = orbit.Center + Vector(0, -FE_ORBIT_RISE_BELOW * (1.0 - ease), 0);
+        vector pos = center + Vector(Math.Cos(angle) * radius, 0, Math.Sin(angle) * radius);
+
+        ParticleSource group = ParticleManager.GetInstance().PlayInWorld(ParticleList.FE_CARRION_CIRCLE, pos);
+        if (group) group.ScaleParticleParamFromOriginal(EmitorParam.BIRTH_RATE, Math.Clamp(orbit.Emission, FEConfig.EMISSION_MIN, FEConfig.EMISSION_MAX));
+
+        orbit.Angle += orbit.AngleStep;
+        GetGame().GetCallQueue(CALL_CATEGORY_SYSTEM).CallLater(orbit.Step, FE_ORBIT_STEP_MS, false);
+    }
+
+    void PlayBushRustle(FEBushRustle rustle)
+    {
+        EffectSound sound = SEffectManager.PlaySound("FE_Bush_SoundSet", rustle.Position);
+        if (sound) sound.SetSoundAutodestroy(true);
+        m_Rustles.RemoveItem(rustle);
+    }
+
+    // Burst uses the vanilla crow calls. Scatter mixes ravens and forest crows. Raven uses only ravens
+    string GetCawSoundSet(int variant)
+    {
+        if (variant == FE_VARIANT_SCATTER)
+        {
+            if (Math.RandomInt(0, 2) == 0) return GetRandomRavenSoundSet();
+            return GetRandomForestCrowSoundSet();
+        }
+        if (variant == FE_VARIANT_RAVEN || variant == FE_VARIANT_CARRION) return GetRandomRavenSoundSet();
+        return GetRandomCrowSoundSet();
+    }
+
+    // Three sound variants (pitch and volume) so repeated caws don't sound identical
+    string GetRandomCrowSoundSet()
+    {
+        int variant = Math.RandomIntInclusive(0, 2);
+        if (variant == 0) return "FE_Crow_SoundSet_Low";
+        if (variant == 1) return "FE_Crow_SoundSet";
+        return "FE_Crow_SoundSet_High";
+    }
+
+    string GetRandomRavenSoundSet()
+    {
+        int variant = Math.RandomIntInclusive(0, 2);
+        if (variant == 0) return "FE_Raven_SoundSet_Low";
+        if (variant == 1) return "FE_Raven_SoundSet";
+        return "FE_Raven_SoundSet_High";
+    }
+
+    string GetRandomForestCrowSoundSet()
+    {
+        int variant = Math.RandomIntInclusive(0, 2);
+        if (variant == 0) return "FE_ForestCrow_SoundSet_Low";
+        if (variant == 1) return "FE_ForestCrow_SoundSet";
+        return "FE_ForestCrow_SoundSet_High";
+    }
+
+    // Shows the server hint on the client. Dedicated servers have no UI
+    void ShowHint(string text)
+    {
+        if (GetGame().IsDedicatedServer()) return;
+        NotificationSystem.AddNotificationExtended(5.0, "Forest Encounters", text);
+    }
+}

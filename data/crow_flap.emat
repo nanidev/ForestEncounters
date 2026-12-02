@@ -1,0 +1,13 @@
+Particle {
+    AlbedoMap "ForestEncounters/data/crow_flap_ca.edds"
+    Diffuse 0.7843 0.7843 0.7843 1
+    Ambient 0.498 0.498 0.498 1
+    ZBias 5.063
+    AlphaTest 0
+    Sort translucent
+    TileU 2
+    TileV 2
+    CameraBlendNear 3.646
+    CameraBlendFar 4.457
+    BidirLightScale 0
+}

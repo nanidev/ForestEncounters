@@ -1,0 +1,38 @@
+EffectDef {
+ MinFPS 30
+ Emitors {
+  EmitorDef CarrionCircle {
+   ShapeType Box
+   ShapeSize 3 1.5 3
+   ConeAngle 360 30 0
+   MaxNum 10
+   BirthRate 2.5
+   BirthRateRND 0.8
+   Offset 0 0 0
+   Material "ForestEncounters/data/crow_flap.emat"
+   SizeMultiplier 1.1
+   SizeRND 0.1
+   BillboardingType Full
+   VelAngle 0
+   Sort 0
+   Velocity 1.2
+   VelocityRND 0.5
+   AirResistance 0.2
+   GravityMultiply -0.1
+   AnimFPS 3
+   LifeTime 9
+   LifeTimeRND 2
+   Color {
+	0 0.1 0.1 0.1 1 0.1 0.1 0.1
+   }
+   Alpha {
+	0 0 0.1 1 0.6 1 1 0
+   }
+   Size {
+	0 0.8 1 0.9
+   }
+   EffectTime 3
+   Repeat 0
+  }
+ }
+}

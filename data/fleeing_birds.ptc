@@ -1,0 +1,104 @@
+EffectDef {
+ MinFPS 30
+ Emitors {
+  EmitorDef BirdBurst {
+   ShapeType Box
+   ShapeSize 4 2 4
+   ConeAngle 360 45 0
+   MaxNum 40
+   BirthRate 60
+   BirthRateRND 12
+   Offset 0 0 0
+   Material "ForestEncounters/data/crow_flap.emat"
+   SizeMultiplier 0.9
+   SizeRND 0.15
+   BillboardingType Full
+   VelAngle 0
+   Sort 0
+   Velocity 14
+   VelocityRND 4
+   AirResistance 0.5
+   GravityMultiply -0.2
+   AnimFPS 6
+   LifeTime 3.5
+   LifeTimeRND 0.6
+   Color {
+    0 0.12 0.12 0.12 1 0.12 0.12 0.12
+   }
+   Alpha {
+    0 0 0.05 1 0.7 1 1 0
+   }
+   Size {
+    0 0.8 1 1.0
+   }
+   EffectTime 0.8
+   Repeat 0
+  }
+  EmitorDef BirdFlock {
+   ShapeType Box
+   ShapeSize 8 2 8
+   ConeAngle 360 50 0
+   MaxNum 60
+   BirthRate 24
+   BirthRateRND 8
+   Offset 0 0 0
+   Material "ForestEncounters/data/crow_flap.emat"
+   SizeMultiplier 0.9
+   SizeRND 0.15
+   BillboardingType Full
+   VelAngle 0
+   Sort 0
+   Velocity 9
+   VelocityRND 3
+   AirResistance 0.25
+   GravityMultiply -0.15
+   AnimFPS 6
+   LifeTime 8
+   LifeTimeRND 1.5
+   Color {
+    0 0.12 0.12 0.12 1 0.12 0.12 0.12
+   }
+   Alpha {
+    0 0 0.1 1 0.6 1 1 0
+   }
+   Size {
+    0 0.9 1 1.0
+   }
+   EffectTime 4
+   Repeat 0
+  }
+  EmitorDef BirdStragglers {
+   ShapeType Box
+   ShapeSize 10 2 10
+   ConeAngle 360 55 0
+   MaxNum 32
+   BirthRate 6
+   BirthRateRND 2
+   Offset 0 0 0
+   Material "ForestEncounters/data/crow_flap.emat"
+   SizeMultiplier 0.8
+   SizeRND 0.15
+   BillboardingType Full
+   VelAngle 0
+   Sort 0
+   Velocity 5
+   VelocityRND 2
+   AirResistance 0.15
+   GravityMultiply -0.1
+   AnimFPS 6
+   LifeTime 12
+   LifeTimeRND 2.5
+   Color {
+    0 0.12 0.12 0.12 1 0.12 0.12 0.12
+   }
+   Alpha {
+    0 0 0.1 1 0.5 1 1 0
+   }
+   Size {
+    0 0.8 1 0.9
+   }
+   EffectTime 6
+   Repeat 0
+  }
+ }
+}

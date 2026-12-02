@@ -1,0 +1,38 @@
+EffectDef {
+ MinFPS 30
+ Emitors {
+  EmitorDef BirdScatter {
+   ShapeType Box
+   ShapeSize 12 3 12
+   ConeAngle 360 65 0
+   MaxNum 40
+   BirthRate 12
+   BirthRateRND 4
+   Offset 0 0 0
+   Material "ForestEncounters/data/crow_flap.emat"
+   SizeMultiplier 0.85
+   SizeRND 0.15
+   BillboardingType Full
+   VelAngle 0
+   Sort 0
+   Velocity 6
+   VelocityRND 2
+   AirResistance 0.15
+   GravityMultiply -0.15
+   AnimFPS 5
+   LifeTime 10
+   LifeTimeRND 2
+   Color {
+	0 0.12 0.12 0.12 1 0.12 0.12 0.12
+   }
+   Alpha {
+	0 0 0.1 1 0.6 1 1 0
+   }
+   Size {
+	0 0.8 1 0.9
+   }
+   EffectTime 6
+   Repeat 0
+  }
+ }
+}

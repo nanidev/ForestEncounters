@@ -1,0 +1,10 @@
+name = "Forest Encounters";
+picture = "";
+logoSmall = "";
+logo = "";
+logoOver = "";
+tooltip = "Dynamic forest wildlife alarms and encounters";
+overview = "Adds fleeing bird flocks and forest audio cues when players move noisily or fire weapons in dense woods.";
+action = "https://github.com/nanidev/ForestEncounters-Release";
+author = "nanidev";
+version = "0.1.0";

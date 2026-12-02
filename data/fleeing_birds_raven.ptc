@@ -1,0 +1,38 @@
+EffectDef {
+ MinFPS 30
+ Emitors {
+  EmitorDef BirdRaven {
+   ShapeType Box
+   ShapeSize 14 4 14
+   ConeAngle 360 40 0
+   MaxNum 10
+   BirthRate 3
+   BirthRateRND 1
+   Offset 0 0 0
+   Material "ForestEncounters/data/crow_flap.emat"
+   SizeMultiplier 1.35
+   SizeRND 0.1
+   BillboardingType Full
+   VelAngle 0
+   Sort 0
+   Velocity 3.5
+   VelocityRND 1
+   AirResistance 0.2
+   GravityMultiply -0.12
+   AnimFPS 4
+   LifeTime 12
+   LifeTimeRND 2
+   Color {
+	0 0.1 0.1 0.1 1 0.1 0.1 0.1
+   }
+   Alpha {
+	0 0 0.1 1 0.6 1 1 0
+   }
+   Size {
+	0 0.8 1 0.9
+   }
+   EffectTime 6
+   Repeat 0
+  }
+ }
+}
