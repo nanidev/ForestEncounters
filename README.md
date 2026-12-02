@@ -37,7 +37,7 @@ Predators (wolves and bears) nearby suppress ambient flocks so the woods do not 
 
 Forest Encounters runs on a public server together with Vanilla+ Modular Fortifications.
 
-- **Server name:** Chernarus Survival | Forest Encounters | Vanilla+ Fortifications
+- **Server name:** Chernarus Survival|Forest Encounters|Vanilla+ Fortifications
 - **Address:** `62.171.136.13:2302`
 - **Password:** none
 - **Slots:** 60
