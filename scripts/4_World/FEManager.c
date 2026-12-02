@@ -151,10 +151,12 @@ class FEManager
     static const int FE_ORBIT_STEP_MS = 1200;
     static const float FE_ORBIT_RADIUS_MIN = 8.0;
     static const float FE_ORBIT_RADIUS_MAX = 14.0;
-    // The formation rises from FE_ORBIT_RISE_BELOW metres under the flock height and widens from FE_ORBIT_START_RADIUS of its full radius over FE_ORBIT_RISE_MS, so it doesn't appear already formed
+    // Three phases. Rise: the formation climbs FE_ORBIT_RISE_BELOW metres to the flock height and widens from FE_ORBIT_START_RADIUS of its full radius over FE_ORBIT_RISE_MS. Circle: it holds the flock height and turns. Exit: in the last FE_ORBIT_EXIT_MS it climbs FE_ORBIT_EXIT_RISE metres before the birds fade. The angle holds during rise and exit, so neither one spirals
     static const float FE_ORBIT_RISE_BELOW = 10.0;
     static const float FE_ORBIT_RISE_MS = 6000.0;
     static const float FE_ORBIT_START_RADIUS = 0.3;
+    static const float FE_ORBIT_EXIT_MS = 6000.0;
+    static const float FE_ORBIT_EXIT_RISE = 10.0;
     // A flock within this distance of an existing orbit extends it instead of starting another
     static const float FE_ORBIT_MATCH_RADIUS = 5.0;
     // Orbits whose centre is this close to a scatter point lift off. Sites are at least CARRION_MERGE_RADIUS (30 m) apart, so this only reaches one site's birds
@@ -1026,21 +1028,24 @@ class FEManager
             return;
         }
 
-        // Ease-in-out, so the rise and widening start and settle without a jump
+        // Ease-in-out, so the rise, widening and exit start and settle without a jump
         float rise = Math.Clamp((nowMs - orbit.StartMs) / FE_ORBIT_RISE_MS, 0.0, 1.0);
         float ease = rise * rise * (3.0 - 2.0 * rise);
         float widen = FE_ORBIT_START_RADIUS + (1.0 - FE_ORBIT_START_RADIUS) * ease;
+        float leave = Math.Clamp(1.0 - (orbit.EndMs - nowMs) / FE_ORBIT_EXIT_MS, 0.0, 1.0);
+        float leaveEase = leave * leave * (3.0 - 2.0 * leave);
+        bool turning = rise >= 1.0 && leave <= 0.0;
 
         // Small random jitter in angle and radius, so the path doesn't look mechanical
         float angle = orbit.Angle + Math.RandomFloat(-0.2, 0.2);
         float radius = orbit.Radius * widen * Math.RandomFloat(0.9, 1.1);
-        vector center = orbit.Center + Vector(0, -FE_ORBIT_RISE_BELOW * (1.0 - ease), 0);
+        vector center = orbit.Center + Vector(0, -FE_ORBIT_RISE_BELOW * (1.0 - ease) + FE_ORBIT_EXIT_RISE * leaveEase, 0);
         vector pos = center + Vector(Math.Cos(angle) * radius, 0, Math.Sin(angle) * radius);
 
         ParticleSource group = ParticleManager.GetInstance().PlayInWorld(ParticleList.FE_CARRION_CIRCLE, pos);
         if (group) group.ScaleParticleParamFromOriginal(EmitorParam.BIRTH_RATE, Math.Clamp(orbit.Emission, FEConfig.EMISSION_MIN, FEConfig.EMISSION_MAX));
 
-        orbit.Angle += orbit.AngleStep;
+        if (turning) orbit.Angle += orbit.AngleStep;
         GetGame().GetCallQueue(CALL_CATEGORY_SYSTEM).CallLater(orbit.Step, FE_ORBIT_STEP_MS, false);
     }
 

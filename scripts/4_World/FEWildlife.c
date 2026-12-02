@@ -260,13 +260,14 @@ class FEWildlife
 		BroadcastWildlife(KIND_CHORUS, chorusPos, calls, gapMinMs, gapMaxMs, 0, cfg);
 	}
 
-	// A zombie or animal died in woods. Crows gather over the spot, longer if a player made the kill
-	void OnCreatureKilled(vector deathPos, Object killer)
+	// An animal, zombie or player died in woods. Crows gather over the spot, longer if a player made the kill. Zombie deaths need CarrionOnZombies
+	void OnCreatureKilled(vector deathPos, Object killer, bool isZombie)
 	{
 		if (!GetGame().IsServer()) return;
 
 		FEConfigData cfg = FEConfig.Get();
 		if (!cfg.EnableCarrion) return;
+		if (isZombie && !cfg.CarrionOnZombies) return;
 		if (!FEManager.Get().HasEventBudget(m_CarrionCheckTimes, cfg.CarrionChecksPerMinute)) return;
 		FEManager.Get().RecordEvent(m_CarrionCheckTimes);
 		if (cfg.CarrionRequireForest && !FEManager.Get().GetForestCell(deathPos, cfg).HasForest) return;

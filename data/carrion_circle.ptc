@@ -18,7 +18,7 @@ EffectDef {
    Velocity 1.2
    VelocityRND 0.5
    AirResistance 0.2
-   GravityMultiply -0.1
+   GravityMultiply 0
    AnimFPS 3
    LifeTime 9
    LifeTimeRND 2

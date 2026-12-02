@@ -4,7 +4,7 @@ modded class ZombieBase
 	override void EEKilled(Object killer)
 	{
 		super.EEKilled(killer);
-		if (GetGame().IsServer()) FEWildlife.Get().OnCreatureKilled(GetPosition(), killer);
+		if (GetGame().IsServer()) FEWildlife.Get().OnCreatureKilled(GetPosition(), killer, true);
 	}
 }
 
@@ -13,7 +13,7 @@ modded class AnimalBase
 	override void EEKilled(Object killer)
 	{
 		super.EEKilled(killer);
-		if (GetGame().IsServer()) FEWildlife.Get().OnCreatureKilled(GetPosition(), killer);
+		if (GetGame().IsServer()) FEWildlife.Get().OnCreatureKilled(GetPosition(), killer, false);
 	}
 }
 
@@ -22,6 +22,6 @@ modded class PlayerBase
 	override void EEKilled(Object killer)
 	{
 		super.EEKilled(killer);
-		if (GetGame().IsServer()) FEWildlife.Get().OnCreatureKilled(GetPosition(), killer);
+		if (GetGame().IsServer()) FEWildlife.Get().OnCreatureKilled(GetPosition(), killer, false);
 	}
 }

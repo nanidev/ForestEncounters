@@ -22,7 +22,7 @@ Everything is built on the game's own sounds and particles so it sits alongside 
 | **Owls** | Night-time hoots from a nearby tree, with a cooldown per player. |
 | **Wolf howls** | Rare night howls from a pack several hundred metres away. |
 | **Dawn chorus** | Short bursts of quiet songbird calls from the trees between 05:00 and 06:59. |
-| **Carrion crows** | Crows gather over fresh zombie and animal deaths, in the woods or on open ground (`CarrionRequireForest`). Player kills keep them around longer. Crows lift off when a player comes close, then settle again. |
+| **Carrion crows** | Crows gather over fresh animal and player deaths, in the woods or on open ground (`CarrionRequireForest`). Zombie deaths are off by default (`CarrionOnZombies`). Player kills keep them around longer. Crows lift off when a player comes close, then settle again. |
 | **Stick snaps** | A twig snaps under a walking or running player in the woods, using the game's own branch sounds. Sneaking is silent. Each player has a short cooldown and the server caps the total per minute. |
 | **Weather and time** | Dawn and dusk are busier, nights and rain are quieter, and fog adds a little extra chance. |
 
@@ -61,6 +61,7 @@ The file is created with defaults. Invalid values are corrected on load. The ser
 | `EnableWolfHowls` | `true` | Rare night wolf howls. |
 | `EnableDawnChorus` | `true` | Songbird calls at dawn. |
 | `EnableCarrion` | `true` | Crows at fresh kills. |
+| `CarrionOnZombies` | `false` | Also draw crows to fresh zombie deaths. |
 | `EnableCarrionScatter` | `true` | Carrion crows lift off when players approach. |
 | `EnableLocationCooldown` | `true` | Pauses gunfights at a spot after one has started there. |
 | `PlayerHints` | `false` | Short on-screen message to the player who caused a flock. |

@@ -150,7 +150,7 @@ class FEConfigData
     float DawnChorusMinDistance = 30.0;
     float DawnChorusMaxDistance = 90.0;
 
-    // Scavengers: a zombie or animal that dies in woods draws crows to its spot. Player kills last CarrionPlayerKillBonusSeconds longer. Performance: CarrionChecksPerMinute caps the tree queries run on deaths, CarrionMaxSites caps active spots, and CarrionMaxPerMinute caps their flocks
+    // Scavengers: an animal or player that dies in woods draws crows to its spot (zombies too with CarrionOnZombies). Player kills last CarrionPlayerKillBonusSeconds longer. Performance: CarrionChecksPerMinute caps the tree queries run on deaths, CarrionMaxSites caps active spots, and CarrionMaxPerMinute caps their flocks
     bool EnableCarrion = true;
     float CarrionSiteSeconds = 180.0;
     float CarrionPlayerKillBonusSeconds = 120.0;
@@ -160,6 +160,8 @@ class FEConfigData
     int CarrionChecksPerMinute = 60;
     // false lets carrion start on open ground too, not only in forests
     bool CarrionRequireForest = false;
+    // Zombie deaths draw crows too. Off by default: zombies die often, so a crow over every corpse gets noisy. Animal and player kills still count
+    bool CarrionOnZombies = false;
 
     // Carrion birds lift off when a player comes within CarrionScatterRadius of a carcass, then circle again after CarrionScatterQuietSeconds. One RPC per scatter
     bool EnableCarrionScatter = true;
