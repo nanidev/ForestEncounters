@@ -151,11 +151,9 @@ class FEManager
     static const int FE_ORBIT_STEP_MS = 400;
     static const float FE_ORBIT_RADIUS_MIN = 8.0;
     static const float FE_ORBIT_RADIUS_MAX = 14.0;
-    // The formation never changes height. It widens from FE_ORBIT_START_RADIUS of its full radius over FE_ORBIT_RISE_MS, and its emission fades in and out over FE_ORBIT_FADE_MS
+    // The formation never changes height. It widens from FE_ORBIT_START_RADIUS of its full radius over FE_ORBIT_RISE_MS
     static const float FE_ORBIT_RISE_MS = 6000.0;
     static const float FE_ORBIT_START_RADIUS = 0.3;
-    static const float FE_ORBIT_FADE_MS = 4000.0;
-    static const float FE_ORBIT_MIN_FADE = 0.02;
     // A flock within this distance of an existing orbit extends it instead of starting another
     static const float FE_ORBIT_MATCH_RADIUS = 5.0;
     // Orbits whose centre is this close to a scatter point lift off. Sites are at least CARRION_MERGE_RADIUS (30 m) apart, so this only reaches one site's birds
@@ -1032,11 +1030,6 @@ class FEManager
         float ease = rise * rise * (3.0 - 2.0 * rise);
         float widen = FE_ORBIT_START_RADIUS + (1.0 - FE_ORBIT_START_RADIUS) * ease;
 
-        // Emission fades in at the start and out before the end, so the formation doesn't pop in or vanish
-        float fadeIn = Math.Clamp((nowMs - orbit.StartMs) / FE_ORBIT_FADE_MS, 0.0, 1.0);
-        float fadeOut = Math.Clamp((orbit.EndMs - nowMs) / FE_ORBIT_FADE_MS, 0.0, 1.0);
-        float fade = Math.Max(Math.Min(fadeIn, fadeOut), FE_ORBIT_MIN_FADE);
-
         // Small random jitter in angle and radius, so the path doesn't look mechanical
         float angle = orbit.Angle + Math.RandomFloat(-0.1, 0.1);
         float radius = orbit.Radius * widen * Math.RandomFloat(0.9, 1.1);
@@ -1048,7 +1041,7 @@ class FEManager
         if (orbit.AngleStep < 0) dir = -1.0;
         float heading = Math.Atan2(-Math.Sin(angle) * dir, Math.Cos(angle) * dir) * Math.RAD2DEG;
         ParticleSource group = ParticleManager.GetInstance().PlayInWorldEx(ParticleList.FE_CARRION_CIRCLE, null, pos, Vector(heading, 90, 0), true);
-        if (group) group.ScaleParticleParamFromOriginal(EmitorParam.BIRTH_RATE, Math.Clamp(orbit.Emission, FEConfig.EMISSION_MIN, FEConfig.EMISSION_MAX) * fade);
+        if (group) group.ScaleParticleParamFromOriginal(EmitorParam.BIRTH_RATE, Math.Clamp(orbit.Emission, FEConfig.EMISSION_MIN, FEConfig.EMISSION_MAX));
 
         orbit.Angle += orbit.AngleStep;
         GetGame().GetCallQueue(CALL_CATEGORY_SYSTEM).CallLater(orbit.Step, FE_ORBIT_STEP_MS, false);
