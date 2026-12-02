@@ -147,8 +147,9 @@ class FEManager
     static const int FE_CARRION_CAW_MIN_DELAY_MS = 900;
     static const int FE_CARRION_CAW_MAX_DELAY_MS = 1500;
     // Each carcass has one circling formation. A burst is placed every FE_ORBIT_STEP_MS at the next of FE_ORBIT_STEPS points on the ring. It keeps going until the site expires or a scatter clears it
-    static const int FE_ORBIT_STEPS = 24;
-    static const int FE_ORBIT_STEP_MS = 400;
+    // One revolution takes FE_ORBIT_STEPS * FE_ORBIT_STEP_MS. The crow LifeTime in carrion_circle.ptc must match it, or part of the ring disappears
+    static const int FE_ORBIT_STEPS = 20;
+    static const int FE_ORBIT_STEP_MS = 300;
     static const float FE_ORBIT_RADIUS_MIN = 8.0;
     static const float FE_ORBIT_RADIUS_MAX = 14.0;
     // The formation never changes height. It widens from FE_ORBIT_START_RADIUS of its full radius over FE_ORBIT_RISE_MS

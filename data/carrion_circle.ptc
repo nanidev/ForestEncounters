@@ -20,13 +20,13 @@ EffectDef {
    AirResistance 0.2
    GravityMultiply 0
    AnimFPS 3
-   LifeTime 2
-   LifeTimeRND 0.5
+   LifeTime 6
+   LifeTimeRND 0.2
    Color {
 	0 0.1 0.1 0.1 1 0.1 0.1 0.1
    }
    Alpha {
-	0 0 0.1 1 0.6 1 1 0
+	0 0 0.05 1 0.85 1 1 0
    }
    Size {
 	0 0.8 1 0.9
