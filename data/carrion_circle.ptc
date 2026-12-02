@@ -13,7 +13,7 @@ EffectDef {
    SizeMultiplier 1.1
    SizeRND 0.1
    BillboardingType Full
-   VelAngle 1
+   VelAngle 0
    Sort 0
    Velocity 1.5
    VelocityRND 0.3
