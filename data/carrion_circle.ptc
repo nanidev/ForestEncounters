@@ -4,7 +4,7 @@ EffectDef {
   EmitorDef CarrionCircle {
    ShapeType Box
    ShapeSize 3 1.5 3
-   ConeAngle 360 30 0
+   ConeAngle 0 0 0
    MaxNum 10
    BirthRate 6
    BirthRateRND 0.8
@@ -15,8 +15,8 @@ EffectDef {
    BillboardingType Full
    VelAngle 0
    Sort 0
-   Velocity 1.2
-   VelocityRND 0.5
+   Velocity 0
+   VelocityRND 0
    AirResistance 0.2
    GravityMultiply 0
    AnimFPS 3
