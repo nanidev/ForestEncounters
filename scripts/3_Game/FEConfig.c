@@ -15,9 +15,12 @@ class FEConfigData
     // Server preset: "custom" uses the values in this file. "quiet", "atmospheric" or "chaotic" override the keys they set while the server runs. Config.json keeps your values on disk. quiet = low frequency, fewer and shorter gunfights. atmospheric = more birds at dawn and dusk, fewer at night and in rain. chaotic = high frequency and long, frequent gunfights (more server load)
     string Preset = "custom";
     
-    // Forest detection
+    // Forest detection. On: a spot counts as woods only when enough trees surround it, so the edge of a forest, or a few trees and bushes, don't count. Flocks and gunfire start from the nearest tree. Off: no tree queries run. Every spot counts as woods, and flocks and gunfire start from a random point near the player or shooter
+    bool EnableTreeDetector = true;
     float ForestCheckRadius = 25.0;
     int MinTreesForForest = 12;
+    // Trees must reach this many of the 8 compass directions around the spot. A player on the edge of a forest only has trees on one side, so this keeps them out. Minimum 1, maximum 8
+    int MinForestSectors = 6;
     
     // Scanner & probability
     // How often the scanner visits every player, in seconds. Lower = bush detections react faster, but the player loop runs more often (cost grows with player count). Tree queries are unaffected because they only run after the chance roll passes. Minimum 0.2
@@ -162,8 +165,18 @@ class FEConfigData
     bool CarrionRequireForest = false;
     // Zombie deaths draw crows too. Off by default: zombies die often, so a crow over every corpse gets noisy. Animal and player kills still count
     bool CarrionOnZombies = false;
+    // Height of carrion flocks above the carcass, in metres. Each flock is placed randomly within CarrionFlockHeightJitter of this, so neighbouring carcasses don't share one layer of birds
+    float CarrionFlockHeight = 14.0;
+    float CarrionFlockHeightJitter = 3.0;
+    // Which circle styles can appear around a carcass. Full is the original ring, Sparse has fewer birds, Thin has the fewest. At least one must stay on
+    bool CarrionCircleFull = true;
+    bool CarrionCircleSparse = true;
+    bool CarrionCircleThin = true;
+    // When on, a carcass that lands within CarrionCircleSpacingMeters of a live circle only extends that circle's time instead of starting a second one. When off, circles merge only within 30 metres
+    bool EnableCarrionCircleSpacing = false;
+    float CarrionCircleSpacingMeters = 60.0;
 
-    // Carrion birds lift off when a player comes within CarrionScatterRadius of a carcass, then circle again after CarrionScatterQuietSeconds. One RPC per scatter
+    // Carrion birds lift off when a player enters CarrionScatterRadius of a carcass whose birds have already flown. They return only after the area has been empty for CarrionScatterQuietSeconds. A player who stays inside doesn't re-trigger it, they must leave and come back. One RPC per scatter
     bool EnableCarrionScatter = true;
     float CarrionScatterRadius = 60.0;
     float CarrionScatterQuietSeconds = 40.0;
@@ -263,6 +276,10 @@ class FEConfig
         if (d.CarrionMaxSites < 1) d.CarrionMaxSites = 1;
         if (d.CarrionMaxPerMinute < 1) d.CarrionMaxPerMinute = 1;
         if (d.CarrionChecksPerMinute < 1) d.CarrionChecksPerMinute = 1;
+        d.CarrionFlockHeight = Math.Clamp(d.CarrionFlockHeight, 5.0, 60.0);
+        d.CarrionFlockHeightJitter = Math.Clamp(d.CarrionFlockHeightJitter, 0.0, d.CarrionFlockHeight - 4.0);
+        if (!d.CarrionCircleFull && !d.CarrionCircleSparse && !d.CarrionCircleThin) d.CarrionCircleFull = true;
+        d.CarrionCircleSpacingMeters = Math.Clamp(d.CarrionCircleSpacingMeters, 10.0, 300.0);
         d.WildlifeRainMultiplier = Math.Clamp(d.WildlifeRainMultiplier, 0.0, 1.0);
         d.DawnChorusChancePerScan = Math.Clamp(d.DawnChorusChancePerScan, 0.0, 1.0);
         if (d.DawnChorusCooldownSeconds < 0.0) d.DawnChorusCooldownSeconds = 0.0;
@@ -274,6 +291,8 @@ class FEConfig
         if (d.DawnChorusMaxDistance < d.DawnChorusMinDistance) d.DawnChorusMaxDistance = d.DawnChorusMinDistance;
         d.CarrionScatterRadius = Math.Clamp(d.CarrionScatterRadius, 5.0, 200.0);
         d.CarrionScatterQuietSeconds = Math.Clamp(d.CarrionScatterQuietSeconds, 5.0, 600.0);
+        if (d.MinForestSectors < 1) d.MinForestSectors = 1;
+        if (d.MinForestSectors > 8) d.MinForestSectors = 8;
 
         // Save before applying the preset, so Config.json keeps the server's own values and a preset never overwrites them on disk
         Save();

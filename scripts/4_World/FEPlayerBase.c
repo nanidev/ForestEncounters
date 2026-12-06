@@ -12,9 +12,10 @@ modded class PlayerBase
 			int variant;
 			float emissionStrength;
 			float remainingMs;
-			if (!ctx.Read(spawnPos) || !ctx.Read(debugLogging) || !ctx.Read(variant) || !ctx.Read(emissionStrength) || !ctx.Read(remainingMs)) return;
+			int circleStyle;
+			if (!ctx.Read(spawnPos) || !ctx.Read(debugLogging) || !ctx.Read(variant) || !ctx.Read(emissionStrength) || !ctx.Read(remainingMs) || !ctx.Read(circleStyle)) return;
 
-			FEManager.Get().PlayBirdEffectsClient(spawnPos, debugLogging, variant, emissionStrength, remainingMs);
+			FEManager.Get().PlayBirdEffectsClient(spawnPos, debugLogging, variant, emissionStrength, remainingMs, circleStyle);
 			return;
 		}
 

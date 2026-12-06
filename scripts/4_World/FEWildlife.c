@@ -26,13 +26,19 @@ class FECarrionSite
 	vector Position;
 	float ExpireMs;
 	float NextFlockMs;
-	float ScatterReadyMs = 0;
+	// Players inside the scatter radius at the last scan
+	ref array<int> Occupants;
+	// Birds stay down until this time, set when the area empties
+	float ReadyMs = 0;
+	// Only a site whose birds have flown has anything to scatter
+	bool HasFlocked = false;
 
 	void FECarrionSite(vector pos, float expireMs, float nextFlockMs)
 	{
 		Position = pos;
 		ExpireMs = expireMs;
 		NextFlockMs = nextFlockMs;
+		Occupants = new array<int>;
 	}
 }
 
@@ -71,7 +77,6 @@ class FEWildlife
 	static const int WOLF_MAX_ANSWER_MS = 12000;
 
 	static const float CARRION_MERGE_RADIUS = 30.0;
-	static const float CARRION_FLOCK_HEIGHT = 14.0;
 	static const float CARRION_FIRST_FLOCK_MIN_MS = 2000.0;
 	static const float CARRION_FIRST_FLOCK_MAX_MS = 6000.0;
 	// Flock timing is jittered so the crows don't arrive on a fixed clock
@@ -88,6 +93,8 @@ class FEWildlife
 	private ref array<float> m_CarrionCheckTimes;
 	private ref array<float> m_CarrionFlockTimes;
 	private ref array<float> m_StickSnapTimes;
+	// Reused by the carrion occupancy check each scan
+	private ref array<int> m_OccupantScratch;
 
 	int m_Owls = 0;
 	int m_WolfPacks = 0;
@@ -95,6 +102,7 @@ class FEWildlife
 	int m_CarrionNew = 0;
 	int m_CarrionFlocks = 0;
 	int m_CarrionScatters = 0;
+	int m_CarrionRefreshes = 0;
 	int m_StickSnaps = 0;
 	int m_TestEvents = 0;
 
@@ -106,6 +114,7 @@ class FEWildlife
 		m_CarrionCheckTimes = new array<float>;
 		m_CarrionFlockTimes = new array<float>;
 		m_StickSnapTimes = new array<float>;
+		m_OccupantScratch = new array<int>;
 	}
 
 	static FEWildlife Get()
@@ -277,11 +286,15 @@ class FEWildlife
 		if (PlayerBase.Cast(killer)) bonusMs = cfg.CarrionPlayerKillBonusSeconds * 1000.0;
 		float expireMs = nowMs + cfg.CarrionSiteSeconds * 1000.0 + bonusMs;
 
+		float mergeRadius = CARRION_MERGE_RADIUS;
+		if (cfg.EnableCarrionCircleSpacing) mergeRadius = cfg.CarrionCircleSpacingMeters;
 		for (int i = 0; i < m_Sites.Count(); i++)
 		{
 			FECarrionSite site = m_Sites[i];
-			if (vector.Distance(site.Position, deathPos) <= CARRION_MERGE_RADIUS)
+			float dist = vector.Distance(site.Position, deathPos);
+			if (dist <= mergeRadius)
 			{
+				if (dist > CARRION_MERGE_RADIUS) m_CarrionRefreshes++;
 				if (expireMs > site.ExpireMs) site.ExpireMs = expireMs;
 				return;
 			}
@@ -294,7 +307,7 @@ class FEWildlife
 		FELog.Write("carrion site at " + deathPos.ToString());
 	}
 
-	// Raven flocks over active carrion sites. A player walking up to a carcass scatters the birds, which return after a quiet period. Called once per scan
+	// Raven flocks over active carrion sites. A player walking up to a carcass scatters the birds, which return once the area has been empty for a quiet period. Called once per scan
 	void TickCarrion(FEConfigData cfg)
 	{
 		if (m_Sites.Count() == 0) return;
@@ -312,36 +325,63 @@ class FEWildlife
 				continue;
 			}
 
-			if (cfg.EnableCarrionScatter && nowMs >= site.ScatterReadyMs && IsPlayerWithin(players, site.Position, cfg.CarrionScatterRadius))
-			{
-				float quietMs = cfg.CarrionScatterQuietSeconds * 1000.0;
-				site.ScatterReadyMs = nowMs + quietMs;
-				site.NextFlockMs = nowMs + quietMs;
-				m_CarrionScatters++;
-				BroadcastCarrionScatter(site.Position + Vector(0, CARRION_FLOCK_HEIGHT, 0), cfg);
-				continue;
-			}
-			if (nowMs < site.NextFlockMs) continue;
+			if (cfg.EnableCarrionScatter && UpdateCarrionOccupants(site, players, cfg, nowMs)) continue;
+			if (nowMs < site.ReadyMs || nowMs < site.NextFlockMs) continue;
 
 			site.NextFlockMs = nowMs + intervalMs * Math.RandomFloat(CARRION_INTERVAL_MIN, CARRION_INTERVAL_MAX);
 			if (!FEManager.Get().HasEventBudget(m_CarrionFlockTimes, cfg.CarrionMaxPerMinute)) continue;
 			FEManager.Get().RecordEvent(m_CarrionFlockTimes);
 
-			vector spawnPos = site.Position + Vector(0, CARRION_FLOCK_HEIGHT, 0);
+			vector spawnPos = site.Position + CarrionFlockOffset(cfg);
 			FEManager.Get().EmitFlock(spawnPos, cfg, "carrion", FEManager.FE_VARIANT_CARRION, site.ExpireMs - nowMs);
+			site.HasFlocked = true;
 			m_CarrionFlocks++;
 		}
 	}
 
-	private bool IsPlayerWithin(array<Man> players, vector pos, float radius)
+	static vector CarrionFlockOffset(FEConfigData cfg)
 	{
+		return Vector(0, cfg.CarrionFlockHeight + Math.RandomFloat(-cfg.CarrionFlockHeightJitter, cfg.CarrionFlockHeightJitter), 0);
+	}
+
+	// Returns true while a player is inside the scatter radius, which holds the birds back. A player who enters triggers one scatter, but one who stays doesn't trigger it again.
+	// They must leave and come back. When the area empties, the birds wait CarrionScatterQuietSeconds before returning
+	private bool UpdateCarrionOccupants(FECarrionSite site, array<Man> players, FEConfigData cfg, float nowMs)
+	{
+		m_OccupantScratch.Clear();
 		for (int i = 0; i < players.Count(); i++)
 		{
 			PlayerBase player = PlayerBase.Cast(players[i]);
-			if (!player || !player.IsAlive()) continue;
-			if (vector.Distance(player.GetPosition(), pos) <= radius) return true;
+			if (!player || !player.IsAlive() || !player.GetIdentity()) continue;
+			if (vector.Distance(player.GetPosition(), site.Position) > cfg.CarrionScatterRadius) continue;
+			m_OccupantScratch.Insert(player.GetIdentity().GetPlayerId());
 		}
-		return false;
+
+		if (m_OccupantScratch.Count() == 0)
+		{
+			if (site.Occupants.Count() > 0) site.ReadyMs = nowMs + cfg.CarrionScatterQuietSeconds * 1000.0;
+			site.Occupants.Clear();
+			return false;
+		}
+
+		bool newcomer = false;
+		for (int j = 0; j < m_OccupantScratch.Count(); j++)
+		{
+			if (site.Occupants.Find(m_OccupantScratch[j]) == -1) newcomer = true;
+		}
+
+		site.Occupants.Clear();
+		for (int k = 0; k < m_OccupantScratch.Count(); k++)
+		{
+			site.Occupants.Insert(m_OccupantScratch[k]);
+		}
+
+		if (newcomer && site.HasFlocked)
+		{
+			m_CarrionScatters++;
+			BroadcastCarrionScatter(site.Position + Vector(0, cfg.CarrionFlockHeight, 0), cfg);
+		}
+		return true;
 	}
 
 	// Sends the scatter to players who can see the flock, so their circling birds lift off too
@@ -418,8 +458,8 @@ class FEWildlife
 		else if (eventName == "snap" && inForest) BroadcastStickSnap(pos, false, cfg);
 		else if (eventName == "snaprun" && inForest) BroadcastStickSnap(pos, true, cfg);
 		else if (eventName == "flock") FEManager.Get().EmitFlock(pos + Vector(0, FEManager.FE_FLOCK_HEIGHT, 0), cfg, "test flock");
-		else if (eventName == "carrion") FEManager.Get().EmitFlock(pos + Vector(0, CARRION_FLOCK_HEIGHT, 0), cfg, "test carrion", FEManager.FE_VARIANT_CARRION, cfg.CarrionSiteSeconds * 1000.0);
-		else if (eventName == "scatter") BroadcastCarrionScatter(pos + Vector(0, CARRION_FLOCK_HEIGHT, 0), cfg);
+		else if (eventName == "carrion") FEManager.Get().EmitFlock(pos + CarrionFlockOffset(cfg), cfg, "test carrion", FEManager.FE_VARIANT_CARRION, cfg.CarrionSiteSeconds * 1000.0);
+		else if (eventName == "scatter") BroadcastCarrionScatter(pos + Vector(0, cfg.CarrionFlockHeight, 0), cfg);
 		else
 		{
 			FELog.Write("test event '" + eventName + "' unknown, or needs a forest (snap, snaprun, owl, wolf, chorus)");
@@ -451,6 +491,7 @@ class FEWildlife
 		msg += " carrionNew=" + m_CarrionNew;
 		msg += " carrionFlocks=" + m_CarrionFlocks;
 		msg += " carrionScatters=" + m_CarrionScatters;
+		msg += " carrionRefreshes=" + m_CarrionRefreshes;
 		msg += " carrionActive=" + m_Sites.Count();
 		msg += " testEvents=" + m_TestEvents;
 
@@ -461,6 +502,7 @@ class FEWildlife
 		m_CarrionNew = 0;
 		m_CarrionFlocks = 0;
 		m_CarrionScatters = 0;
+		m_CarrionRefreshes = 0;
 		m_TestEvents = 0;
 		return msg;
 	}

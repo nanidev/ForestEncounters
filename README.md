@@ -1,7 +1,5 @@
 # Forest Encounters
 
-![Forest Encounters banner](assets/hero.jpg)
-
 A script-and-config DayZ mod that makes the forest feel alive. Birds lift off from the treeline when players walk, run, or fire through the woods, owls call at night, wolves howl in the distance, songbirds sing at dawn, crows gather over fresh kills, and twigs snap underfoot.
 
 Everything is built on the game's own sounds and particles so it sits alongside vanilla forest audio, and nearly every feature can be tuned or switched off in a server-side `Config.json`.
@@ -37,7 +35,7 @@ Predators (wolves and bears) nearby suppress ambient flocks so the woods do not 
 
 Forest Encounters runs on a public server together with Vanilla+ Modular Fortifications.
 
-- **Server name:** Chernarus Survival|Forest Encounters|Vanilla+ Fortifications
+- **Server name:** Chernarus Survival | Forest Encounters | Vanilla+ Fortifications
 - **Address:** `62.171.136.13:2302`
 - **Password:** none
 - **Slots:** 60
@@ -84,6 +82,8 @@ The file is created with defaults. Invalid values are corrected on load. The ser
 | `EnableCarrion` | `true` | Crows at fresh kills. |
 | `CarrionOnZombies` | `false` | Also draw crows to fresh zombie deaths. |
 | `EnableCarrionScatter` | `true` | Carrion crows lift off when players approach. |
+| `EnableCarrionCircleSpacing` | `false` | A new kill near a live crow circle extends that circle instead of starting another. |
+| `EnableTreeDetector` | `true` | Only counts spots with enough surrounding trees as woods. Off treats every spot as woods. |
 | `EnableLocationCooldown` | `true` | Pauses gunfights at a spot after one has started there. |
 | `PlayerHints` | `false` | Short on-screen message to the player who caused a flock. |
 
@@ -95,6 +95,23 @@ The file is created with defaults. Invalid values are corrected on load. The ser
 | `StickSnapWalkModifier` | 0.5 | Scales the walking chance, so walking snaps are rarer than running ones. |
 | `StickSnapCooldownSeconds` | 2.0 | Minimum time between snaps for each player. |
 | `StickSnapMaxPerMinute` | 60 | Server-wide cap on snaps per minute. |
+
+**Forest detection**
+
+| Option | Default | Meaning |
+|---|---|---|
+| `ForestCheckRadius` | 25.0 | Radius in metres used to count trees around a spot. |
+| `MinTreesForForest` | 12 | Trees needed within the radius for a spot to count as woods. |
+| `MinForestSectors` | 6 | How many of the 8 compass directions must have trees (1 to 8). Keeps forest edges out. |
+
+**Carrion circles**
+
+| Option | Default | Meaning |
+|---|---|---|
+| `CarrionFlockHeight` | 14.0 | Height of carrion flocks above the carcass, in metres. |
+| `CarrionFlockHeightJitter` | 3.0 | Random variation around the height, so neighbouring carcasses don't share one layer of birds. |
+| `CarrionCircleFull` / `CarrionCircleSparse` / `CarrionCircleThin` | `true` | Circle styles the server picks from. At least one stays on. |
+| `CarrionCircleSpacingMeters` | 60.0 | Distance used when `EnableCarrionCircleSpacing` is on (10 to 300). |
 
 **Performance.** The main costs are the forest lookups and the per-player scan. `ScanIntervalSeconds`, `ForestCacheSeconds`, `MaxEventsPerMinute`, `GunfireChecksPerMinute`, `CarrionChecksPerMinute` and `CarrionMaxSites` control how much work the server does. The defaults are tuned for a busy server.
 

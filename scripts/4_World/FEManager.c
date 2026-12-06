@@ -13,15 +13,12 @@ class FESectorCooldown
 class FEForestCell
 {
     bool HasForest;
-    int TreeCount = 0;
     float ExpireTime;
-    ref array<vector> Anchors;
 
     void FEForestCell(bool hasForest, float expireTime)
     {
         HasForest = hasForest;
         ExpireTime = expireTime;
-        Anchors = new array<vector>;
     }
 }
 
@@ -53,9 +50,15 @@ class FECarrionOrbit
     float Emission;
     float StartMs;
     float EndMs;
+    int ParticleId;
     bool Cancelled = false;
+    // Ring is slightly oval, set once per formation
+    float Stretch = 1.0;
+    // Render-only wander, so the birds don't orbit an exact point
+    float DriftX = 0;
+    float DriftZ = 0;
 
-    void FECarrionOrbit(vector center, float radius, float angle, float angleStep, float emission, float startMs, float endMs)
+    void FECarrionOrbit(vector center, float radius, float angle, float angleStep, float emission, float startMs, float endMs, int particleId)
     {
         Center = center;
         Radius = radius;
@@ -64,6 +67,7 @@ class FECarrionOrbit
         Emission = emission;
         StartMs = startMs;
         EndMs = endMs;
+        ParticleId = particleId;
     }
 
     void Step()
@@ -119,8 +123,9 @@ class FELocationLock
 
 class FEManager
 {
-    static const int FE_MAX_ANCHORS = 20;
     static const int FE_MAX_CACHE_CELLS = 256;
+    // Compass sectors around a spot. A forest needs trees in enough of them, see FindForestTrees
+    static const int FE_FOREST_SECTORS = 8;
     static const float FE_EVENT_WINDOW_MS = 60000.0;
 
     // Each flock plays a random number of caws, spaced by a random delay (ms).
@@ -146,12 +151,17 @@ class FEManager
     static const int FE_CARRION_CAW_MAX_COUNT = 3;
     static const int FE_CARRION_CAW_MIN_DELAY_MS = 900;
     static const int FE_CARRION_CAW_MAX_DELAY_MS = 1500;
+    // Circle styles a carrion flock can use. The server picks one from the enabled CarrionCircle settings and sends it to clients
+    static const int FE_CARRION_STYLE_FULL = 0;
+    static const int FE_CARRION_STYLE_SPARSE = 1;
+    static const int FE_CARRION_STYLE_THIN = 2;
     // Each carcass has one circling formation. A burst is placed every FE_ORBIT_STEP_MS at the next of FE_ORBIT_STEPS points on the ring. It keeps going until the site expires or a scatter clears it
     // One revolution takes FE_ORBIT_STEPS * FE_ORBIT_STEP_MS. The crow LifeTime in carrion_circle.ptc must match it, or part of the ring disappears
     static const int FE_ORBIT_STEPS = 20;
     static const int FE_ORBIT_STEP_MS = 300;
-    static const float FE_ORBIT_RADIUS_MIN = 8.0;
-    static const float FE_ORBIT_RADIUS_MAX = 14.0;
+    static const float FE_ORBIT_RADIUS_MIN = 5.5;
+    static const float FE_ORBIT_RADIUS_MAX = 10.0;
+    static const float FE_ORBIT_DRIFT_MAX = 2.5;
     // The formation never changes height. It widens from FE_ORBIT_START_RADIUS of its full radius over FE_ORBIT_RISE_MS
     static const float FE_ORBIT_RISE_MS = 6000.0;
     static const float FE_ORBIT_START_RADIUS = 0.3;
@@ -174,6 +184,8 @@ class FEManager
     private static ref FEManager m_Instance;
     private ref array<ref FESectorCooldown> m_Cooldowns;
     private ref map<int, ref FEForestCell> m_ForestCache;
+    // Returned for every spot when the tree detector is off, so the forest gates pass without a query
+    private ref FEForestCell m_WoodsEverywhere;
     private ref array<float> m_EventTimes;
     private ref array<ref FECawSequence> m_CawSequences;
     // Circling carrion orbits still running, so a scatter can stop them
@@ -186,6 +198,10 @@ class FEManager
     private ref array<float> m_GunfireCheckTimes;
     // Reused each scan so the player list isn't reallocated every tick
     private ref array<Man> m_ScanPlayers;
+    // Reused by the tree queries so they don't allocate arrays on every check
+    private ref array<Object> m_TreeScratch;
+    private ref array<Object> m_ObjectScratch;
+    private ref array<CargoBase> m_CargoScratch;
     // Time (ms) until each shooter can start a new gunfight, keyed by player id
     private ref map<int, float> m_GunfightLockUntil;
     // Time (ms) each player started their current continuous sprint, keyed by player id
@@ -220,6 +236,7 @@ class FEManager
     {
         m_Cooldowns = new array<ref FESectorCooldown>;
         m_ForestCache = new map<int, ref FEForestCell>;
+        m_WoodsEverywhere = new FEForestCell(true, 0.0);
         m_EventTimes = new array<float>;
         m_CawSequences = new array<ref FECawSequence>;
         m_CarrionOrbits = new array<ref FECarrionOrbit>;
@@ -228,6 +245,9 @@ class FEManager
         m_GunfireTimes = new array<float>;
         m_GunfireCheckTimes = new array<float>;
         m_ScanPlayers = new array<Man>;
+        m_TreeScratch = new array<Object>;
+        m_ObjectScratch = new array<Object>;
+        m_CargoScratch = new array<CargoBase>;
         m_GunfightLockUntil = new map<int, float>;
         m_SprintStart = new map<int, float>;
         m_HintNextMs = new map<int, float>;
@@ -463,25 +483,57 @@ class FEManager
             return "event budget used";
         }
         
-        FEForestCell cell = GetForestCell(originPos, cfg);
-        if (!cell.HasForest || cell.Anchors.Count() == 0)
+        if (!cfg.EnableTreeDetector) return TriggerWithoutTreeDetector(originPos, cfg);
+
+        // Trees are queried fresh so the flock starts from a tree that exists right now, not a cached one
+        m_TreeScratch.Clear();
+        if (!FindForestTrees(originPos, cfg.ForestCheckRadius, cfg.MinTreesForForest, cfg.MinForestSectors, m_TreeScratch))
         {
             m_NoForest++;
-            return "no forest (trees=" + cell.TreeCount + ")";
+            return "no forest (trees=" + m_TreeScratch.Count() + ")";
         }
-        
-        // Pick a random tree from the detected forest cluster
-        vector spawnPos = cell.Anchors.GetRandomElement() + Vector(0, FE_FLOCK_HEIGHT, 0); // Above the canopy so the flock shows over the treeline
-        
+
+        // Nearest tree to the player that is not in a sector cooldown. Cooled trees are skipped, so the flock falls back to the next nearest
+        int treeIndex = FindNearestTreeIndex(m_TreeScratch, originPos, cfg.SectorGridSize);
+        if (treeIndex < 0)
+        {
+            m_OnCooldown++;
+            return "cooldown";
+        }
+        vector treePos = m_TreeScratch[treeIndex].GetPosition();
+        vector spawnPos = treePos + Vector(0, FE_FLOCK_HEIGHT, 0); // Above the canopy so the flock shows over the treeline
+
         RecordEvent(m_EventTimes);
         float cooldown = cfg.SectorCooldownSeconds / GetFrequency(cfg);
         if (cfg.TestMode) cooldown = cfg.TestCooldownSeconds;
-        AddCooldown(spawnPos, cooldown);
+        AddCooldown(treePos, cooldown);
         m_Triggers++;
-        EmitFlock(spawnPos, cfg, "ambient trees=" + cell.TreeCount);
+        EmitFlock(spawnPos, cfg, "ambient trees=" + m_TreeScratch.Count());
         return "triggered";
     }
     
+    // Tree detector off: the flock starts from a random point within ForestCheckRadius of the player, at ground level plus FE_FLOCK_HEIGHT. No tree query runs
+    private string TriggerWithoutTreeDetector(vector originPos, FEConfigData cfg)
+    {
+        float angle = Math.RandomFloat(0, Math.PI2);
+        float dist = Math.RandomFloat(0.0, cfg.ForestCheckRadius);
+        vector groundPos = originPos + Vector(Math.Cos(angle) * dist, 0, Math.Sin(angle) * dist);
+        groundPos[1] = GetGame().SurfaceY(groundPos[0], groundPos[2]);
+        if (IsOnCooldown(groundPos, cfg.SectorGridSize))
+        {
+            m_OnCooldown++;
+            return "cooldown";
+        }
+
+        RecordEvent(m_EventTimes);
+        float cooldown = cfg.SectorCooldownSeconds / GetFrequency(cfg);
+        if (cfg.TestMode) cooldown = cfg.TestCooldownSeconds;
+        AddCooldown(groundPos, cooldown);
+        m_Triggers++;
+        EmitFlock(groundPos + Vector(0, FE_FLOCK_HEIGHT, 0), cfg, "ambient no detector");
+        return "triggered";
+    }
+
     // Logs counts since the last flush so a quiet log still shows the scanner is running
     private void FlushStats(FEConfigData cfg)
     {
@@ -544,6 +596,8 @@ class FEManager
 
     FEForestCell GetForestCell(vector pos, FEConfigData cfg)
     {
+        if (!cfg.EnableTreeDetector) return m_WoodsEverywhere;
+
         int key = GetCellKey(pos, cfg.SectorGridSize);
         float now = GetGame().GetTime();
 
@@ -557,17 +611,9 @@ class FEManager
             m_ForestCache.Clear();
 
         array<Object> trees = new array<Object>;
-        bool hasForest = FindForestTrees(pos, cfg.ForestCheckRadius, cfg.MinTreesForForest, trees);
+        bool hasForest = FindForestTrees(pos, cfg.ForestCheckRadius, cfg.MinTreesForForest, cfg.MinForestSectors, trees);
         float cacheMs = cfg.ForestCacheSeconds * 1000.0;
         FEForestCell cell = new FEForestCell(hasForest, now + cacheMs);
-        cell.TreeCount = trees.Count();
-        if (hasForest)
-        {
-            for (int i = 0; i < trees.Count() && i < FE_MAX_ANCHORS; i++)
-            {
-                cell.Anchors.Insert(trees[i].GetPosition());
-            }
-        }
 
         m_ForestCache.Set(key, cell);
         return cell;
@@ -589,24 +635,56 @@ class FEManager
         eventTimes.Insert(GetGame().GetTime());
     }
 
-    private bool FindForestTrees(vector pos, float radius, int minTrees, out array<Object> outTrees)
+    // A forest needs enough trees within the radius, and they must reach minSectors of the compass sectors around pos. That rejects the edge of a forest, where trees sit on one side only
+    private bool FindForestTrees(vector pos, float radius, int minTrees, int minSectors, out array<Object> outTrees)
     {
-        array<Object> nearbyObjects = new array<Object>;
-        array<CargoBase> proxyCargos = new array<CargoBase>;
-        GetGame().GetObjectsAtPosition3D(pos, radius, nearbyObjects, proxyCargos);
-        
-        for (int i = 0; i < nearbyObjects.Count(); i++)
+        m_ObjectScratch.Clear();
+        m_CargoScratch.Clear();
+        GetGame().GetObjectsAtPosition3D(pos, radius, m_ObjectScratch, m_CargoScratch);
+
+        int sectorMask = 0;
+        for (int i = 0; i < m_ObjectScratch.Count(); i++)
         {
-            Object obj = nearbyObjects[i];
+            Object obj = m_ObjectScratch[i];
             if (!obj) continue;
             
             if (obj.IsInherited(TreeHard) || obj.IsInherited(TreeSoft))
             {
                 outTrees.Insert(obj);
+                vector treePos = obj.GetPosition();
+                float bearing = Math.Atan2(treePos[2] - pos[2], treePos[0] - pos[0]) + Math.PI;
+                int sector = Math.Floor(bearing / (Math.PI2 / FE_FOREST_SECTORS));
+                if (sector >= FE_FOREST_SECTORS) sector = FE_FOREST_SECTORS - 1;
+                sectorMask = sectorMask | (1 << sector);
             }
         }
         
-        return outTrees.Count() >= minTrees;
+        int coveredSectors = 0;
+        for (int s = 0; s < FE_FOREST_SECTORS; s++)
+        {
+            if ((sectorMask & (1 << s)) != 0) coveredSectors++;
+        }
+
+        return outTrees.Count() >= minTrees && coveredSectors >= minSectors;
+    }
+
+    // Index of the nearest tree to origin. A cooldownRadius above zero skips trees inside an active sector cooldown. Returns -1 when no tree qualifies
+    private int FindNearestTreeIndex(array<Object> trees, vector origin, float cooldownRadius)
+    {
+        int nearestIndex = -1;
+        float nearest = 0.0;
+        for (int t = 0; t < trees.Count(); t++)
+        {
+            vector candidate = trees[t].GetPosition();
+            float candidateDist = vector.Distance(origin, candidate);
+            // Cooldown is only checked for trees that would beat the current nearest, which keeps the cooldown list scan rare
+            if (nearestIndex >= 0 && candidateDist >= nearest) continue;
+            if (cooldownRadius > 0.0 && IsOnCooldown(candidate, cooldownRadius)) continue;
+
+            nearestIndex = t;
+            nearest = candidateDist;
+        }
+        return nearestIndex;
     }
     
     private bool IsOnCooldown(vector pos, float gridRadius)
@@ -803,6 +881,15 @@ class FEManager
             return false;
         }
 
+        // Tree detector off: the random point is the flock's start, so no tree query runs and the check cap doesn't apply
+        if (!cfg.EnableTreeDetector)
+        {
+            RecordEvent(m_GunfireTimes);
+            m_GunfireTriggers++;
+            EmitFlock(checkPos + Vector(0, FE_FLOCK_HEIGHT, 0), cfg, "gunfire no detector");
+            return true;
+        }
+
         // Every check costs a tree query, hit or miss, so checks get their own per-minute cap
         if (!HasEventBudget(m_GunfireCheckTimes, cfg.GunfireChecksPerMinute))
         {
@@ -814,26 +901,26 @@ class FEManager
 
         // Trees are queried directly (not cached) so each gunfire check sees the current area
         array<Object> trees = new array<Object>;
-        if (!FindForestTrees(checkPos, cfg.ForestCheckRadius, cfg.MinTreesForForest, trees))
+        if (!FindForestTrees(checkPos, cfg.ForestCheckRadius, cfg.MinTreesForForest, cfg.MinForestSectors, trees))
         {
             m_NoForest++;
             if (cfg.TestMode) FELog.Write("test gunfire check " + checkPos.ToString() + ": no forest");
             return false;
         }
 
-        // The flock starts from the tree closest to the shooter, so it reads as coming from the nearby woods
-        vector treePos = trees[0].GetPosition();
-        float nearest = vector.Distance(origin, treePos);
-        for (int t = 1; t < trees.Count(); t++)
+        // The flock starts from the tree nearest the shooter that lies inside the gunshot min and max range, so it reads as coming from the nearby woods
+        int treeIndex = -1;
+        float nearest = 0.0;
+        for (int t = 0; t < trees.Count(); t++)
         {
-            vector candidate = trees[t].GetPosition();
-            float candidateDist = vector.Distance(origin, candidate);
-            if (candidateDist < nearest)
-            {
-                nearest = candidateDist;
-                treePos = candidate;
-            }
+            float treeDist = vector.Distance(origin, trees[t].GetPosition());
+            if (treeDist < cfg.GunshotMinDistance || treeDist > cfg.GunshotMaxDistance) continue;
+            if (treeIndex >= 0 && treeDist >= nearest) continue;
+            treeIndex = t;
+            nearest = treeDist;
         }
+        if (treeIndex < 0) return false;
+        vector treePos = trees[treeIndex].GetPosition();
 
         vector spawnPos = treePos + Vector(0, FE_FLOCK_HEIGHT, 0);
         RecordEvent(m_GunfireTimes);
@@ -848,13 +935,37 @@ class FEManager
         float reachMeters = Math.Clamp(cfg.NetworkBroadcastRadius, 50.0, FE_MAX_CAW_RANGE);
         int variant = Math.RandomInt(0, FE_VARIANT_COUNT);
         if (forcedVariant >= 0) variant = forcedVariant;
-        int sent = BroadcastBirdEvent(spawnPos, reachMeters, variant, remainingMs);
+        int circleStyle = FE_CARRION_STYLE_FULL;
+        if (variant == FE_VARIANT_CARRION) circleStyle = PickCarrionCircleStyle(cfg);
+        int sent = BroadcastBirdEvent(spawnPos, reachMeters, variant, remainingMs, circleStyle);
         m_RpcSent += sent;
-        FELog.Write("TRIGGER " + source + " spawn=" + spawnPos.ToString() + " variant=" + variant + " receivers=" + sent);
+        FELog.Write("TRIGGER " + source + " spawn=" + spawnPos.ToString() + " variant=" + variant + " circle=" + circleStyle + " receivers=" + sent);
         return sent;
     }
 
-    private int BroadcastBirdEvent(vector spawnPos, float broadcastRadius, int variant, float remainingMs)
+    // Picks uniformly from the circle styles the server has enabled. Config.Load guarantees at least one is on
+    private int PickCarrionCircleStyle(FEConfigData cfg)
+    {
+        int count = 0;
+        if (cfg.CarrionCircleFull) count++;
+        if (cfg.CarrionCircleSparse) count++;
+        if (cfg.CarrionCircleThin) count++;
+
+        int pick = Math.RandomInt(0, count);
+        if (cfg.CarrionCircleFull)
+        {
+            if (pick == 0) return FE_CARRION_STYLE_FULL;
+            pick--;
+        }
+        if (cfg.CarrionCircleSparse)
+        {
+            if (pick == 0) return FE_CARRION_STYLE_SPARSE;
+            pick--;
+        }
+        return FE_CARRION_STYLE_THIN;
+    }
+
+    private int BroadcastBirdEvent(vector spawnPos, float broadcastRadius, int variant, float remainingMs, int circleStyle)
     {
         array<Man> players = new array<Man>;
         GetGame().GetPlayers(players);
@@ -876,6 +987,7 @@ class FEManager
                 rpc.Write(variant);
                 rpc.Write(emissionStrength);
                 rpc.Write(remainingMs);
+                rpc.Write(circleStyle);
                 rpc.Send(player, FERPC.TRIGGER_BIRDS, true, player.GetIdentity());
                 sent++;
             }
@@ -885,7 +997,7 @@ class FEManager
     
     // --- CLIENT SIDE ---
     
-    void PlayBirdEffectsClient(vector spawnPos, bool debugLogging, int variant, float emissionStrength, float remainingMs)
+    void PlayBirdEffectsClient(vector spawnPos, bool debugLogging, int variant, float emissionStrength, float remainingMs, int circleStyle)
     {
         if (GetGame().IsDedicatedServer()) return;
 
@@ -894,7 +1006,7 @@ class FEManager
 
         if (variant == FE_VARIANT_CARRION)
         {
-            PlayCarrionFeeding(spawnPos, emissionStrength, remainingMs);
+            PlayCarrionFeeding(spawnPos, emissionStrength, remainingMs, circleStyle);
             FELog.Write("client carrion flock at " + spawnPos.ToString());
             return;
         }
@@ -959,7 +1071,7 @@ class FEManager
     }
 
     // Carrion birds don't flush from the trees, so there is no take-off creak, bush rustle, or flee particle. They call a few times and circle the carcass
-    private void PlayCarrionFeeding(vector spawnPos, float emissionStrength, float remainingMs)
+    private void PlayCarrionFeeding(vector spawnPos, float emissionStrength, float remainingMs, int circleStyle)
     {
         int count = Math.RandomIntInclusive(FE_CARRION_CAW_MIN_COUNT, FE_CARRION_CAW_MAX_COUNT);
         FECawSequence seq = new FECawSequence(spawnPos, count, FE_VARIANT_CARRION);
@@ -972,7 +1084,10 @@ class FEManager
         for (int i = 0; i < m_CarrionOrbits.Count(); i++)
         {
             FECarrionOrbit existing = m_CarrionOrbits[i];
-            if (vector.Distance(existing.Center, spawnPos) <= FE_ORBIT_MATCH_RADIUS)
+            // Matched on the ground plane, because each flock's height is jittered
+            vector flatCenter = existing.Center;
+            flatCenter[1] = spawnPos[1];
+            if (vector.Distance(flatCenter, spawnPos) <= FE_ORBIT_MATCH_RADIUS)
             {
                 existing.EndMs = endMs;
                 return;
@@ -984,9 +1099,17 @@ class FEManager
         if (Math.RandomFloat01() < 0.5) angleStep = -angleStep;
         float radius = Math.RandomFloat(FE_ORBIT_RADIUS_MIN, FE_ORBIT_RADIUS_MAX);
         float startAngle = Math.RandomFloat(0, Math.PI2);
-        FECarrionOrbit orbit = new FECarrionOrbit(spawnPos, radius, startAngle, angleStep, emissionStrength, nowMs, endMs);
+        FECarrionOrbit orbit = new FECarrionOrbit(spawnPos, radius, startAngle, angleStep, emissionStrength, nowMs, endMs, PickCarrionCircleParticle(circleStyle));
+        orbit.Stretch = Math.RandomFloat(0.7, 1.3);
         m_CarrionOrbits.Insert(orbit);
         PlayCarrionOrbitStep(orbit);
+    }
+
+    private int PickCarrionCircleParticle(int circleStyle)
+    {
+        if (circleStyle == FE_CARRION_STYLE_SPARSE) return ParticleList.FE_CARRION_CIRCLE_SPARSE;
+        if (circleStyle == FE_CARRION_STYLE_THIN) return ParticleList.FE_CARRION_CIRCLE_THIN;
+        return ParticleList.FE_CARRION_CIRCLE;
     }
 
     // Server sends this when a player walks up to a carcass. Circling birds lift off, the flee effect plays at the carcass and ravens call. Birds return after the server's quiet period
@@ -1031,20 +1154,23 @@ class FEManager
         float ease = rise * rise * (3.0 - 2.0 * rise);
         float widen = FE_ORBIT_START_RADIUS + (1.0 - FE_ORBIT_START_RADIUS) * ease;
 
-        // Small random jitter in angle and radius, so the path doesn't look mechanical
-        float angle = orbit.Angle + Math.RandomFloat(-0.1, 0.1);
-        float radius = orbit.Radius * widen * Math.RandomFloat(0.9, 1.1);
-        vector pos = orbit.Center + Vector(Math.Cos(angle) * radius, 0, Math.Sin(angle) * radius);
+        // Each burst gets its own angle and radius jitter, and the drift is a slow random walk, so the ring looks loose and uneven
+        float angle = orbit.Angle + Math.RandomFloat(-0.15, 0.15);
+        float radius = orbit.Radius * widen * Math.RandomFloat(0.75, 1.25);
+        orbit.DriftX = Math.Clamp(orbit.DriftX * 0.9 + Math.RandomFloat(-0.6, 0.6), -FE_ORBIT_DRIFT_MAX, FE_ORBIT_DRIFT_MAX);
+        orbit.DriftZ = Math.Clamp(orbit.DriftZ * 0.9 + Math.RandomFloat(-0.6, 0.6), -FE_ORBIT_DRIFT_MAX, FE_ORBIT_DRIFT_MAX);
+        vector pos = orbit.Center + Vector(Math.Cos(angle) * radius + orbit.DriftX, 0, Math.Sin(angle) * radius * orbit.Stretch + orbit.DriftZ);
 
         // Each burst is aimed along the ring tangent so the birds travel around the carcass.
         // Yaw is the heading, pitch 90 lays the emitter flat.
         float dir = 1.0;
         if (orbit.AngleStep < 0) dir = -1.0;
-        float heading = Math.Atan2(-Math.Sin(angle) * dir, Math.Cos(angle) * dir) * Math.RAD2DEG;
-        ParticleSource group = ParticleManager.GetInstance().PlayInWorldEx(ParticleList.FE_CARRION_CIRCLE, null, pos, Vector(heading, 90, 0), true);
+        float heading = Math.Atan2(-Math.Sin(angle) * dir, Math.Cos(angle) * dir * orbit.Stretch) * Math.RAD2DEG;
+        ParticleSource group = ParticleManager.GetInstance().PlayInWorldEx(orbit.ParticleId, null, pos, Vector(heading, 90, 0), true);
         if (group) group.ScaleParticleParamFromOriginal(EmitorParam.BIRTH_RATE, Math.Clamp(orbit.Emission, FEConfig.EMISSION_MIN, FEConfig.EMISSION_MAX));
 
-        orbit.Angle += orbit.AngleStep;
+        // Speed varies per burst, so the birds don't move at a fixed pace
+        orbit.Angle += orbit.AngleStep * Math.RandomFloat(0.6, 1.4);
         GetGame().GetCallQueue(CALL_CATEGORY_SYSTEM).CallLater(orbit.Step, FE_ORBIT_STEP_MS, false);
     }
 
