@@ -26,7 +26,7 @@ class CfgMods
         name = "Forest Encounters";
         credits = "nanidev";
         author = "nanidev";
-        version = "0.1.0";
+        version = "0.2.0";
         extra = 0;
         type = "mod";
         dependencies[] = { "Game", "World", "Mission" };
