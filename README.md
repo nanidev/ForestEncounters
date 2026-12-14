@@ -40,16 +40,18 @@ Predators (wolves and bears) nearby suppress ambient flocks so the woods do not 
 
 ## Play on the server
 
-Forest Encounters runs on a public server together with Vanilla+ Modular Fortifications.
+Forest Encounters runs on a public server together with Vanilla+ Modular Fortifications and Last Will To Live.
 
 - **Server name:** Chernarus Survival | Forest Encounters | Vanilla+ Fortifications
+- ***Address:*** 62.171.136.13:2302
 - **Password:** none
-- **Slots:** 60
+- **Slots:** 100
 
-Subscribe to both mods on the Steam Workshop so your game downloads them automatically. The server uses the Workshop versions, so keep both up to date:
+Subscribe to all mods on the Steam Workshop so your game downloads them automatically. The server uses the Workshop versions, so keep them up to date:
 
 - [Forest Encounters](https://steamcommunity.com/sharedfiles/filedetails/?id=3849437802)
 - [Vanilla+ Modular Fortifications](https://steamcommunity.com/sharedfiles/filedetails/?id=3848585442)
+- [Last Will To Live](https://steamcommunity.com/sharedfiles/filedetails/?id=3852373328)
 
 To join, search the DayZ server browser for the server name.
 
