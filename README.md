@@ -1,10 +1,11 @@
 # Forest Encounters
 
-A script-and-config DayZ mod that makes the forest feel alive. Birds lift off from the treeline when players walk, run, or fire through the woods, owls call at night, wolves howl in the distance, songbirds sing at dawn, crows gather over fresh kills, and twigs snap underfoot.
+A script-and-config DayZ mod that makes the forest feel alive. Alarm calls and rustles can warn before birds lift off from the treeline; owls call at night, wolves howl in the distance, songbirds sing at dawn, crows gather over fresh kills, and twigs snap underfoot.
 
 Everything is built on the game's own sounds and particles so it sits alongside vanilla forest audio, and nearly every feature can be tuned or switched off in a server-side `Config.json`.
 
 - **Author:** nanidev
+- **Mod version:** 0.3.0
 - **Game version:** DayZ 1.30 or newer
 - **Type:** server + client mod (scripts, config and a particle effect, no custom sounds)
 - **Licence:** MIT (see [LICENSE](LICENSE))
@@ -17,8 +18,8 @@ Everything is built on the game's own sounds and particles so it sits alongside 
 
 | Effect | What it does |
 |---|---|
-| **Bird flocks** | A flock of birds lifts out of the trees near a player who is moving through woods. Walking, running and sneaking are each heard differently: running is loudest, sneaking is quietest, and standing still never triggers. |
-| **Gunfire flocks** | Shots fired in the woods send flocks up a short distance away. Gunfights play a few flocks in a row and stop once the shooting stops. |
+| **Bird flocks and pre-flush warnings** | A flock near a moving player may be preceded by alarm caws and occasional rustles. If the player moves away, the warning settles without a flock. Walking, running and sneaking are heard differently; standing still does not trigger ambient flocks. |
+| **Gunfire flocks** | Shots fired in the woods send flocks up a short distance away. A short alarm cue can precede the first flock; gunfights play a few flocks in a row and stop once the shooting stops. |
 | **Location cooldown** | After a gunfight starts at a spot, new gunfights there are paused until the shooter moves on, so one camp cannot keep the birds up forever. |
 | **Owls** | Night-time hoots from a nearby tree, with a cooldown per player. |
 | **Wolf howls** | Rare night howls from a pack several hundred metres away. |
@@ -29,6 +30,12 @@ Everything is built on the game's own sounds and particles so it sits alongside 
 
 Predators (wolves and bears) nearby suppress ambient flocks so the woods do not sound busy when something dangerous is close.
 
+## What's new in 0.3.0
+
+- Ambient flocks may now begin with alarm calls and occasional rustles; if the player leaves the area, the warning settles without flushing birds.
+- Gunfire can trigger one short alarm cue before the first flock of a gunfight.
+- Servers now generate `ConfigGuide.txt` beside `Config.json`, describing every setting without adding invalid comments to the JSON file.
+
 ---
 
 ## Play on the server
@@ -36,7 +43,6 @@ Predators (wolves and bears) nearby suppress ambient flocks so the woods do not 
 Forest Encounters runs on a public server together with Vanilla+ Modular Fortifications.
 
 - **Server name:** Chernarus Survival | Forest Encounters | Vanilla+ Fortifications
-- **Address:** `62.171.136.13:2302`
 - **Password:** none
 - **Slots:** 60
 
@@ -45,7 +51,7 @@ Subscribe to both mods on the Steam Workshop so your game downloads them automat
 - [Forest Encounters](https://steamcommunity.com/sharedfiles/filedetails/?id=3849437802)
 - [Vanilla+ Modular Fortifications](https://steamcommunity.com/sharedfiles/filedetails/?id=3848585442)
 
-To join, search the DayZ server browser for the server name, or use Direct Connect with the address above.
+To join, search the DayZ server browser for the server name.
 
 ---
 
@@ -58,15 +64,16 @@ To join, search the DayZ server browser for the server name, or use Direct Conne
 3. Add it to your launch parameters, for example `-mod=@ForestEncounters`. Clients need the same mod.
 4. Copy `keys\ForestEncounters.bikey` into your server's `keys` folder. If you repack the mod, sign the PBO with your own key and ship your own `.bikey` instead. Private keys (`.biprivatekey`) are never included.
 
-Restart the server. On first start it creates:
+Restart the server. On first start it creates these files:
 
 ```
 <server profile>\ForestEncounters\Config.json
+<server profile>\ForestEncounters\ConfigGuide.txt
 ```
 
 ### Config.json
 
-The file is created with defaults. Invalid values are corrected on load. The server sends its config to every client, so clients never use a local file.
+The file is created with defaults. Invalid values are corrected on load. The server sends its config to every client, so clients never use a local file. `ConfigGuide.txt` is generated beside it and describes every setting; keep `Config.json` valid JSON and do not add comments to it.
 
 **Presets.** `Preset` is `custom` by default, which uses the values in the file. `quiet` (low frequency, shorter gunfights), `atmospheric` (more birds at dawn and dusk, fewer at night and in rain) and `chaotic` (high frequency, long gunfights, higher server load) override the keys they set while the server runs. Your own values stay on disk.
 
@@ -83,6 +90,8 @@ The file is created with defaults. Invalid values are corrected on load. The ser
 | `CarrionOnZombies` | `false` | Also draw crows to fresh zombie deaths. |
 | `EnableCarrionScatter` | `true` | Carrion crows lift off when players approach. |
 | `EnableCarrionCircleSpacing` | `false` | A new kill near a live crow circle extends that circle instead of starting another. |
+| `EnablePreFlushWarnings` | `true` | Ambient flocks can play warning cues before flushing. |
+| `EnableGunfirePreAlarm` | `true` | A warning cue can precede the first gunfire flock. |
 | `EnableTreeDetector` | `true` | Only counts spots with enough surrounding trees as woods. Off treats every spot as woods. |
 | `EnableLocationCooldown` | `true` | Pauses gunfights at a spot after one has started there. |
 | `PlayerHints` | `false` | Short on-screen message to the player who caused a flock. |
@@ -115,7 +124,7 @@ The file is created with defaults. Invalid values are corrected on load. The ser
 
 **Performance.** The main costs are the forest lookups and the per-player scan. `ScanIntervalSeconds`, `ForestCacheSeconds`, `MaxEventsPerMinute`, `GunfireChecksPerMinute`, `CarrionChecksPerMinute` and `CarrionMaxSites` control how much work the server does. The defaults are tuned for a busy server.
 
-Every option, its unit and its description is documented in the comments of `scripts/3_Game/FEConfig.c`.
+Every option, its unit and its description is listed in the generated `ConfigGuide.txt` beside the server config.
 
 ### Compatibility
 
@@ -126,7 +135,7 @@ Every option, its unit and its description is documented in the comments of `scr
 
 ## Known limitations
 
-- **Early release.** Please report bugs with your server `script_*.log` and, if you can, the `ForestEncounters\Debug.log` file (turn on `DebugLogging`).
+- Please report bugs with your server `script_*.log` and, if you can, the `ForestEncounters\Debug.log` file (turn on `DebugLogging`).
 - Trigger checks run on the server, and the sounds are sent to nearby clients. Sound distance and loudness depend on the game's audio engine, so the effects can sound different on different setups.
 - Forest detection is a tree-density check around the player. Edges of woods and small copses may trigger differently than dense forest.
 

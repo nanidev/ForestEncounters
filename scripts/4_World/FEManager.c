@@ -91,6 +91,24 @@ class FEBushRustle
     }
 }
 
+// One client-side alarm cue at an agitated tree. Each cue schedules the next itself, so a cancelled agitation simply stops receiving server cues and the sequence ends on its own
+class FEAlarmSequence
+{
+    vector Position;
+    int Kind; // 1 = alarm caw with rustle, 0 = settle call
+
+    void FEAlarmSequence(vector pos, int kind)
+    {
+        Position = pos;
+        Kind = kind;
+    }
+
+    void Next()
+    {
+        FEManager.Get().PlayPreFlushCue(this);
+    }
+}
+
 class FEGunfight
 {
     vector Origin;
@@ -118,6 +136,22 @@ class FELocationLock
     {
         Origin = origin;
         OwnerId = ownerId;
+    }
+}
+
+// A flock the server has decided on but not yet flushed. The tree gets alarm caws and rustles first, then commits if its owner keeps moving nearby
+class FEPendingFlush
+{
+    vector TreePos;
+    int OwnerId;
+    float WindowEndMs;
+    float NextCueMs;
+
+    void FEPendingFlush(vector treePos, int ownerId, float windowEndMs)
+    {
+        TreePos = treePos;
+        OwnerId = ownerId;
+        WindowEndMs = windowEndMs;
     }
 }
 
@@ -181,6 +215,15 @@ class FEManager
     // Location locks kept at once. The oldest is dropped when full, which bounds the per-shot check cost
     static const int FE_LOCATION_LOCK_MAX = 12;
 
+    // A cancelled agitation keeps this long before the same player can agitate again nearby, so walking back and forth can't farm cues
+    static const float FE_AGITATION_MEMORY_MS = 60000.0;
+
+    // Client-side alarm cues wait for the server's next send. If no send arrives within this window (commit or settle), the sequence ends on its own
+    static const int FE_PRE_FLUSH_FOLLOWUP_MIN_MS = 4000;
+    static const int FE_PRE_FLUSH_FOLLOWUP_MAX_MS = 7000;
+    // Pending alarm cues within this distance of a committed flock are dropped, so cues don't overlap the burst
+    static const float FE_PRE_FLUSH_CANCEL_RADIUS = 35.0;
+
     private static ref FEManager m_Instance;
     private ref array<ref FESectorCooldown> m_Cooldowns;
     private ref map<int, ref FEForestCell> m_ForestCache;
@@ -210,6 +253,14 @@ class FEManager
     private ref map<int, float> m_HintNextMs;
     // Spots where a gunfight started. New gunfights can't start near them until the owner moves away
     private ref array<ref FELocationLock> m_LocationLocks;
+    // Agitations waiting to commit or settle, so the scan tick can check their owners each pass
+    private ref array<ref FEPendingFlush> m_PendingFlushes;
+    // Alarm cues still scheduled on clients for agitations that may still cancel. A commit cancels nearby ones so cues don't overlap the burst
+    private ref array<ref FEAlarmSequence> m_AlarmSequences;
+    // Agitations started per minute, so warnings can't be spammed even when they never flush
+    private ref array<float> m_PreFlushTimes;
+    // Time (ms) each player last agitated a spot, keyed by player id. A cancelled agitation leaves the tree free, but not for this player right away
+    private ref map<int, float> m_AgitatedUntil;
 
     // Counters for the periodic stats line, reset each interval
     int m_Scans = 0;
@@ -230,8 +281,11 @@ class FEManager
     int m_GunfireChecks = 0;
     int m_GunfireCapSkipped = 0;
     int m_PredatorSkipped = 0;
+    int m_Agitations = 0;
+    int m_PreFlushCommits = 0;
+    int m_PreFlushCancels = 0;
     float m_LastStatsTime = 0;
-    
+
     void FEManager()
     {
         m_Cooldowns = new array<ref FESectorCooldown>;
@@ -252,6 +306,10 @@ class FEManager
         m_SprintStart = new map<int, float>;
         m_HintNextMs = new map<int, float>;
         m_LocationLocks = new array<ref FELocationLock>;
+        m_PendingFlushes = new array<ref FEPendingFlush>;
+        m_AlarmSequences = new array<ref FEAlarmSequence>;
+        m_PreFlushTimes = new array<float>;
+        m_AgitatedUntil = new map<int, float>;
     }
     
     static FEManager Get()
@@ -286,6 +344,7 @@ class FEManager
         CleanupCooldowns();
         CleanupPlayerTimers();
         FlushStats(cfg);
+        TickPendingFlushes(cfg);
 
         m_ScanPlayers.Clear();
         GetGame().GetPlayers(m_ScanPlayers);
@@ -356,7 +415,7 @@ class FEManager
                 continue;
             }
 
-            string result = TryTriggerNearPosition(player.GetPosition());
+            string result = TryTriggerNearPosition(player.GetPosition(), playerId);
             if (result == "triggered")
             {
                 // Each flock restarts the sprint clock, so the next sprint trigger needs another full MinSprintSeconds
@@ -427,7 +486,48 @@ class FEManager
         fight.NextTriggerMs = nowMs + cfg.GunfightFirstFlockDelayMs;
         m_Gunfights.Insert(fight);
         m_GunfightsStarted++;
+
+        // One short burst of urgent caws near the shot before the first flock, so the gunfire doesn't jump straight to birds. Later flocks in the fight are unchanged
+        if (cfg.EnableGunfirePreAlarm && cfg.GunfirePreAlarmDelayMs < cfg.GunfightFirstFlockDelayMs)
+        {
+            float alarmDelay = Math.Clamp(cfg.GunfirePreAlarmDelayMs, 0.0, cfg.GunfightFirstFlockDelayMs - 50.0);
+            GetGame().GetCallQueue(CALL_CATEGORY_SYSTEM).CallLater(this.FE_GunfirePreAlarm, alarmDelay, false, shotPos, shooterId);
+        }
+
         FELog.Write("gunfight started at " + shotPos.ToString() + " flocks=" + triggers);
+    }
+
+    // Sends the gunfight pre-alarm to players who can hear the shot: one urgent caw from the woods nearest it. Fire and forget, no state to track
+    void FE_GunfirePreAlarm(vector shotPos, int shooterId)
+    {
+        if (!GetGame().IsServer()) return;
+
+        FEConfigData cfg = FEConfig.Get();
+        if (!cfg.EnableBirdFlocks || !cfg.EnableGunfirePreAlarm) return;
+
+        // Place the alarm near the nearest tree to the shot, so it reads as coming from the woods, not thin air
+        vector alarmPos = shotPos;
+        if (cfg.EnableTreeDetector)
+        {
+            array<Object> trees = new array<Object>;
+            GetGame().GetObjectsAtPosition3D(shotPos, cfg.GunshotMaxDistance + 10.0, trees, m_CargoScratch);
+            float nearest = 0.0;
+            int bestIndex = -1;
+            for (int t = 0; t < trees.Count(); t++)
+            {
+                Object obj = trees[t];
+                if (!obj || !(obj.IsInherited(TreeHard) || obj.IsInherited(TreeSoft))) continue;
+                float dist = vector.Distance(shotPos, obj.GetPosition());
+                if (bestIndex >= 0 && dist >= nearest) continue;
+                bestIndex = t;
+                nearest = dist;
+            }
+            if (bestIndex >= 0) alarmPos = trees[bestIndex].GetPosition();
+        }
+
+        // One caw, then silence until the first flock lands. chain=false keeps this a single isolated cue with no client-side follow-ups
+        BroadcastPreFlush(alarmPos, 1, cfg, false);
+        FELog.Write("gunfire pre-alarm at " + alarmPos.ToString());
     }
 
     // Drops locks whose owner left, died, or moved at least LocationResetDistance from the spot
@@ -469,7 +569,7 @@ class FEManager
         m_LocationLocks.Insert(new FELocationLock(pos, ownerId));
     }
 
-    string TryTriggerNearPosition(vector originPos)
+    string TryTriggerNearPosition(vector originPos, int playerId = -1)
     {
         FEConfigData cfg = FEConfig.Get();
         if (IsOnCooldown(originPos, cfg.SectorGridSize))
@@ -482,7 +582,7 @@ class FEManager
             m_OverBudget++;
             return "event budget used";
         }
-        
+
         if (!cfg.EnableTreeDetector) return TriggerWithoutTreeDetector(originPos, cfg);
 
         // Trees are queried fresh so the flock starts from a tree that exists right now, not a cached one
@@ -501,6 +601,10 @@ class FEManager
             return "cooldown";
         }
         vector treePos = m_TreeScratch[treeIndex].GetPosition();
+
+        // The woods often react before the birds flush. An agitation costs no flock budget and leaves the tree free if it settles away
+        if (cfg.EnablePreFlushWarnings && TryStartAgitation(treePos, playerId, cfg)) return "agitated";
+
         vector spawnPos = treePos + Vector(0, FE_FLOCK_HEIGHT, 0); // Above the canopy so the flock shows over the treeline
 
         RecordEvent(m_EventTimes);
@@ -510,6 +614,88 @@ class FEManager
         m_Triggers++;
         EmitFlock(spawnPos, cfg, "ambient trees=" + m_TreeScratch.Count());
         return "triggered";
+    }
+
+    // Starts an agitation at the tree that would host the flock. Returns false when the caps are full or the roll says flush now, so the caller falls through to an instant flock
+    private bool TryStartAgitation(vector treePos, int playerId, FEConfigData cfg)
+    {
+        if (m_PendingFlushes.Count() >= cfg.PreFlushMaxActive) return false;
+        if (!HasEventBudget(m_PreFlushTimes, cfg.PreFlushMaxPerMinute)) return false;
+
+        // The same player can't agitate the same spot twice in a row right away. A cancelled agitation leaves the tree free for everyone else
+        float nowMs = GetGame().GetTime();
+        float memoryUntil;
+        if (playerId >= 0 && m_AgitatedUntil.Find(playerId, memoryUntil) && nowMs < memoryUntil) return false;
+
+        // Not every passed roll gets warnings. Some flush straight away, so the pattern never becomes predictable
+        if (Math.RandomFloat01() > cfg.PreFlushProbability) return false;
+
+        RecordEvent(m_PreFlushTimes);
+        if (playerId >= 0) m_AgitatedUntil.Set(playerId, nowMs + FE_AGITATION_MEMORY_MS);
+
+        float windowEndMs = nowMs + cfg.PreFlushWindowSeconds * 1000.0;
+        FEPendingFlush pending = new FEPendingFlush(treePos, playerId, windowEndMs);
+        m_PendingFlushes.Insert(pending);
+        m_Agitations++;
+        FELog.Write("agitation at " + treePos.ToString() + " owner=" + playerId);
+
+        // First cue now, the rest scheduled from each client. Gaps tighten as the window runs down, so urgency builds
+        BroadcastPreFlush(pending.TreePos, 1, cfg);
+        pending.NextCueMs = nowMs + GetAgitationGapMs(pending, cfg);
+        return true;
+    }
+
+    // Cues get denser through the window: the gap shrinks from full range at the start to a fraction of it near the end
+    private float GetAgitationGapMs(FEPendingFlush pending, FEConfigData cfg)
+    {
+        float nowMs = GetGame().GetTime();
+        float progress = Math.Clamp((nowMs - (pending.WindowEndMs - cfg.PreFlushWindowSeconds * 1000.0)) / (cfg.PreFlushWindowSeconds * 1000.0), 0.0, 1.0);
+        float minGap = cfg.PreFlushCueMinGapSeconds * Math.Lerp(1.0, 0.5, progress) * 1000.0;
+        float maxGap = cfg.PreFlushCueMaxGapSeconds * Math.Lerp(1.0, 0.5, progress) * 1000.0;
+        return Math.RandomFloat(minGap, maxGap);
+    }
+
+    // Called every scan. Commits the flush when the window ends with its owner still moving nearby, settles it away otherwise
+    private void TickPendingFlushes(FEConfigData cfg)
+    {
+        if (m_PendingFlushes.Count() == 0) return;
+
+        float nowMs = GetGame().GetTime();
+        for (int i = m_PendingFlushes.Count() - 1; i >= 0; i--)
+        {
+            FEPendingFlush pending = m_PendingFlushes[i];
+            PlayerBase owner = FindPlayerById(pending.OwnerId);
+
+            // Owner gone, dead or too far: the danger passed. The tree stays free and the cues settle away
+            if (!owner || !owner.IsAlive() || vector.Distance(owner.GetPosition(), pending.TreePos) > cfg.PreFlushCancelRadius)
+            {
+                m_PendingFlushes.Remove(i);
+                m_PreFlushCancels++;
+                BroadcastPreFlush(pending.TreePos, 0, cfg); // kind 0 = settle cue: one lone distant call, so the quiet reads as the danger passing
+                FELog.Write("agitation settled at " + pending.TreePos.ToString());
+                continue;
+            }
+
+            if (nowMs < pending.NextCueMs) continue;
+
+            if (nowMs >= pending.WindowEndMs)
+            {
+                // Window over with the owner still nearby: commit the flock at the agitated tree
+                m_PendingFlushes.Remove(i);
+                m_PreFlushCommits++;
+                vector spawnPos = pending.TreePos + Vector(0, FE_FLOCK_HEIGHT, 0);
+                RecordEvent(m_EventTimes);
+                float cooldown = cfg.SectorCooldownSeconds / GetFrequency(cfg);
+                if (cfg.TestMode) cooldown = cfg.TestCooldownSeconds;
+                AddCooldown(pending.TreePos, cooldown);
+                m_Triggers++;
+                EmitFlock(spawnPos, cfg, "pre-flush committed");
+                continue;
+            }
+
+            BroadcastPreFlush(pending.TreePos, 1, cfg);
+            pending.NextCueMs = nowMs + GetAgitationGapMs(pending, cfg);
+        }
     }
     
     // Tree detector off: the flock starts from a random point within ForestCheckRadius of the player, at ground level plus FE_FLOCK_HEIGHT. No tree query runs
@@ -562,6 +748,9 @@ class FEManager
         msg += " gunfireChecks=" + m_GunfireChecks;
         msg += " gunfireCapSkipped=" + m_GunfireCapSkipped;
         msg += " predatorSkipped=" + m_PredatorSkipped;
+        msg += " agitations=" + m_Agitations;
+        msg += " preFlushCommits=" + m_PreFlushCommits;
+        msg += " preFlushCancels=" + m_PreFlushCancels;
         msg += FEWildlife.Get().TakeStats();
         msg += " rpcsSent=" + m_RpcSent;
         FELog.Write(msg);
@@ -584,6 +773,9 @@ class FEManager
         m_GunfireChecks = 0;
         m_GunfireCapSkipped = 0;
         m_PredatorSkipped = 0;
+        m_Agitations = 0;
+        m_PreFlushCommits = 0;
+        m_PreFlushCancels = 0;
     }
 
     // Grid key for a position. Shared by the forest cache and the wildlife per-player cell tracking
@@ -721,6 +913,7 @@ class FEManager
         float now = GetGame().GetTime();
         CleanupExpiredTimers(m_GunfightLockUntil, now);
         CleanupExpiredTimers(m_HintNextMs, now);
+        CleanupExpiredTimers(m_AgitatedUntil, now);
     }
 
     private void CleanupExpiredTimers(map<int, float> timers, float now)
@@ -929,6 +1122,51 @@ class FEManager
         return true;
     }
 
+    // Test hooks for FEWildlife.RunTestEvent. They skip the caps and the probability roll so an admin can audition the warning on demand
+    void TestBroadcastPreFlush(vector pos, int kind, FEConfigData cfg, bool chain = true)
+    {
+        BroadcastPreFlush(pos, kind, cfg, chain);
+    }
+
+    void TestStartAgitation(vector treePos, int playerId, FEConfigData cfg)
+    {
+        float nowMs = GetGame().GetTime();
+        float windowEndMs = nowMs + cfg.PreFlushWindowSeconds * 1000.0;
+        FEPendingFlush pending = new FEPendingFlush(treePos, playerId, windowEndMs);
+        m_PendingFlushes.Insert(pending);
+        m_Agitations++;
+        BroadcastPreFlush(treePos, 1, cfg);
+        pending.NextCueMs = nowMs + GetAgitationGapMs(pending, cfg);
+        FELog.Write("test agitation at " + treePos.ToString() + " owner=" + playerId);
+    }
+
+    // Sends one alarm cue (kind 1) or the settle cue (kind 0) to players who can hear the tree. When chain is true each client schedules its own follow-up cues until the server stops sending them, so a cancel needs no extra RPC. Gunfire pre-alarms send chain=false for a single isolated cue
+    private int BroadcastPreFlush(vector treePos, int kind, FEConfigData cfg, bool chain = true)
+    {
+        float reachMeters = Math.Clamp(cfg.NetworkBroadcastRadius, 50.0, FE_MAX_CAW_RANGE);
+        array<Man> players = new array<Man>;
+        GetGame().GetPlayers(players);
+
+        bool debugLogging = cfg.DebugLogging;
+        int sent = 0;
+        for (int i = 0; i < players.Count(); i++)
+        {
+            PlayerBase player = PlayerBase.Cast(players[i]);
+            if (!player || !player.GetIdentity()) continue;
+            if (vector.Distance(player.GetPosition(), treePos) > reachMeters) continue;
+
+            ScriptRPC rpc = new ScriptRPC();
+            rpc.Write(treePos);
+            rpc.Write(kind);
+            rpc.Write(chain);
+            rpc.Write(debugLogging);
+            rpc.Send(player, FERPC.PRE_FLUSH, true, player.GetIdentity());
+            sent++;
+        }
+        m_RpcSent += sent;
+        return sent;
+    }
+
     // Picks a variant and sends the flock to players in range. Returns how many players were sent the event
     int EmitFlock(vector spawnPos, FEConfigData cfg, string source, int forcedVariant = -1, float remainingMs = 0)
     {
@@ -1019,6 +1257,9 @@ class FEManager
         if (birds) birds.ScaleParticleParamFromOriginal(EmitorParam.BIRTH_RATE, Math.Clamp(emissionStrength, FEConfig.EMISSION_MIN, FEConfig.EMISSION_MAX));
         FELog.Write("client flock variant=" + variant + " emission=" + emissionStrength.ToString());
 
+        // Pending alarm cues near this spot end here, so the burst replaces them instead of overlapping
+        CancelAlarmSequencesNear(spawnPos);
+
         // 2. Start a random sequence of caws; the first plays now, the rest are scheduled
         int count = Math.RandomIntInclusive(FE_CAW_MIN_COUNT, FE_CAW_MAX_COUNT);
         FECawSequence seq = new FECawSequence(spawnPos, count, variant);
@@ -1047,6 +1288,85 @@ class FEManager
         if (creak) creak.SetSoundAutodestroy(true);
 
         FELog.Write("client flock at " + spawnPos.ToString() + " caws=" + count + " variant=" + variant);
+    }
+
+    // Client side. One RPC cue per server send: play it now, then schedule the next one a few seconds out when chain is true. When an agitation commits, the flock RPC lands and cancels the pending cues; when it settles, no more cues arrive and the sequence ends quietly
+    void PlayPreFlushCueClient(vector treePos, int kind, bool chain, bool debugLogging)
+    {
+        if (GetGame().IsDedicatedServer()) return;
+
+        FEConfig.Get().DebugLogging = debugLogging;
+
+        // The settle cue is a single lone call. It never schedules follow-ups, so it can't outlive the quiet that caused it
+        if (kind == 0)
+        {
+            if (!FEConfig.Get().PreFlushSettleCue) return;
+            EffectSound settle = SEffectManager.PlaySound(GetRandomCrowSoundSet(), treePos + Vector(0, FE_FLOCK_HEIGHT * 0.5, 0));
+            if (settle) settle.SetSoundAutodestroy(true);
+            FELog.Write("pre-flush settle cue");
+            return;
+        }
+
+        // Gunfire pre-alarms are single isolated cues with no pending agitation behind them
+        if (!chain)
+        {
+            PlayPreFlushCaw(treePos, false);
+            return;
+        }
+
+        // Alarm cues chain themselves: each one schedules the next a few seconds out. When an agitation commits, the flock RPC cancels nearby sequences; when it settles, no more server cues arrive and the chain ends on its own
+        FEAlarmSequence seq = new FEAlarmSequence(treePos, kind);
+        m_AlarmSequences.Insert(seq);
+        GetGame().GetCallQueue(CALL_CATEGORY_SYSTEM).CallLater(seq.Next, 0, false);
+    }
+
+    // Plays one alarm cue and schedules the next. About half of the chained cues get a soft rustle at the tree base, so the brush reads as stirring before anything flies
+    void PlayPreFlushCue(FEAlarmSequence seq)
+    {
+        m_AlarmSequences.RemoveItem(seq);
+
+        PlayPreFlushCaw(seq.Position, true);
+
+        // The next cue waits for the server's next send. If this was the last one (commit or settle), nothing follows and the chain ends here
+        int followUpMs = Math.RandomInt(FE_PRE_FLUSH_FOLLOWUP_MIN_MS, FE_PRE_FLUSH_FOLLOWUP_MAX_MS);
+        GetGame().GetCallQueue(CALL_CATEGORY_SYSTEM).CallLater(seq.Next, followUpMs, false);
+    }
+
+    // One caw at the tree, with an optional soft rustle nearby. Chained cues rustle about half the time; isolated gunfire pre-alarms never do, so they stay a clean single beat
+    private void PlayPreFlushCaw(vector treePos, bool allowRustle)
+    {
+        vector groundPos = treePos;
+        groundPos[1] = GetGame().SurfaceY(groundPos[0], groundPos[2]);
+
+        EffectSound caw = SEffectManager.PlaySound(GetRandomCrowSoundSet(), groundPos + Vector(0, FE_FLOCK_HEIGHT * 0.5, 0));
+        if (caw) caw.SetSoundAutodestroy(true);
+
+        if (allowRustle && Math.RandomFloat01() < 0.5)
+        {
+            float angle = Math.RandomFloat(0, Math.PI2);
+            float dist = Math.RandomFloat(2.0, FE_RUSTLE_RADIUS);
+            vector rustlePos = groundPos + Vector(Math.Cos(angle) * dist, 0, Math.Sin(angle) * dist);
+            rustlePos[1] = GetGame().SurfaceY(rustlePos[0], rustlePos[2]);
+
+            FEBushRustle rustle = new FEBushRustle(rustlePos);
+            m_Rustles.Insert(rustle);
+            int rustleDelayMs = Math.RandomInt(300, 1500);
+            GetGame().GetCallQueue(CALL_CATEGORY_SYSTEM).CallLater(rustle.Play, rustleDelayMs, false);
+        }
+
+        FELog.Write("pre-flush alarm cue");
+    }
+
+    // Cancels pending alarm cues near a position. Called when the flock commits so cues don't overlap the burst
+    private void CancelAlarmSequencesNear(vector pos)
+    {
+        for (int i = m_AlarmSequences.Count() - 1; i >= 0; i--)
+        {
+            if (vector.Distance(m_AlarmSequences[i].Position, pos) <= FE_PRE_FLUSH_CANCEL_RADIUS)
+            {
+                m_AlarmSequences.Remove(i);
+            }
+        }
     }
 
     void PlayCrowCaw(FECawSequence seq)

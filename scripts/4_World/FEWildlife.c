@@ -458,15 +458,29 @@ class FEWildlife
 		else if (eventName == "snap" && inForest) BroadcastStickSnap(pos, false, cfg);
 		else if (eventName == "snaprun" && inForest) BroadcastStickSnap(pos, true, cfg);
 		else if (eventName == "flock") FEManager.Get().EmitFlock(pos + Vector(0, FEManager.FE_FLOCK_HEIGHT, 0), cfg, "test flock");
+		else if (eventName == "alarm" && inForest) TestPreFlushAlarm(pos, cfg);
+		else if (eventName == "preflush" && inForest) TestPreFlushSequence(pos, target.GetIdentity().GetPlayerId(), cfg);
 		else if (eventName == "carrion") FEManager.Get().EmitFlock(pos + CarrionFlockOffset(cfg), cfg, "test carrion", FEManager.FE_VARIANT_CARRION, cfg.CarrionSiteSeconds * 1000.0);
 		else if (eventName == "scatter") BroadcastCarrionScatter(pos + Vector(0, cfg.CarrionFlockHeight, 0), cfg);
 		else
 		{
-			FELog.Write("test event '" + eventName + "' unknown, or needs a forest (snap, snaprun, owl, wolf, chorus)");
+			FELog.Write("test event '" + eventName + "' unknown, or needs a forest (snap, snaprun, owl, wolf, chorus, alarm, preflush)");
 			return;
 		}
 
 		FELog.Write("test event " + eventName + " at " + pos.ToString() + " forest=" + inForest);
+	}
+
+	// One alarm cue at the player's spot, no pending state. Auditions the warning sound on its own
+	private void TestPreFlushAlarm(vector pos, FEConfigData cfg)
+	{
+		FEManager.Get().TestBroadcastPreFlush(pos, 1, cfg, false);
+	}
+
+	// Full agitation sequence: starts a real pending flush at the player's spot so the commit or settle path runs for test
+	private void TestPreFlushSequence(vector pos, int playerId, FEConfigData cfg)
+	{
+		FEManager.Get().TestStartAgitation(pos, playerId, cfg);
 	}
 
 	private string ReadTestEvent()

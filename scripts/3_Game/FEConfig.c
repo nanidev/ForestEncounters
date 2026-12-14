@@ -5,7 +5,8 @@ enum FERPC
     HINT,
     WILDLIFE,
     STICK_SNAP,
-    CARRION_SCATTER
+    CARRION_SCATTER,
+    PRE_FLUSH
 };
 
 class FEConfigData
@@ -113,6 +114,28 @@ class FEConfigData
     // Fog: extra chance per scan at full fog, added after the multipliers above. Light fog adds less. 0 turns it off
     float FogChanceBonus = 0.003;
 
+    // Pre-flush warnings: when a flock roll passes, the woods often react before the birds flush. The server starts an agitation at the tree that would host the flock (sparse alarm caws and rustles), then commits the flush if the owner keeps moving nearby. If the owner stops or wanders off, the cues settle away and no flock fires, so quiet players get quiet woods
+    bool EnablePreFlushWarnings = true;
+    // Chance that a passed roll starts an agitation instead of flushing right away. 1.0 means every roll gets warnings first
+    float PreFlushProbability = 0.7;
+    // How long the server waits before committing the flush, in seconds. The owner must still be moving nearby when it ends
+    float PreFlushWindowSeconds = 12.0;
+    // Gap between alarm cues during an agitation. Cues get slightly denser as the window runs down (urgency coding)
+    float PreFlushCueMinGapSeconds = 1.5;
+    float PreFlushCueMaxGapSeconds = 4.0;
+    // Owner must stay within this distance of the agitated tree, or the agitation settles away
+    float PreFlushCancelRadius = 60.0;
+    // One lone distant call after a cancelled agitation, so the quiet reads as the danger passing instead of the event vanishing
+    bool PreFlushSettleCue = true;
+    // Agitations running at once and started per minute. A cancelled agitation costs no flock budget, only this cap
+    int PreFlushMaxActive = 6;
+    int PreFlushMaxPerMinute = 10;
+
+    // Gunfire pre-alarm: the first flock of a gunfight is preceded by one short burst of urgent caws near the impact point, so the shot doesn't jump straight to birds. Later flocks in the fight are unchanged
+    bool EnableGunfirePreAlarm = true;
+    // Delay from the first shot to the pre-alarm burst, in ms. Keep under GunfightFirstFlockDelayMs so the alarm lands before the first flock
+    float GunfirePreAlarmDelayMs = 150.0;
+
     // Stick snaps: a twig snaps under a walking or running player in woods, using the game's branch footstep sounds. Sneaking is silent. Running rolls more often and carries farther. Each player has a cooldown, and StickSnapMaxPerMinute caps all snaps on the server. Cost is one forest lookup per roll that passes the speed and cooldown gates
     bool EnableStickSnaps = true;
     float StickSnapWalkChancePerScan = 0.02;
@@ -194,6 +217,7 @@ class FEConfig
 {
     private static const string DIR_PATH = "$profile:ForestEncounters";
     private static const string FILE_PATH = "$profile:ForestEncounters\\Config.json";
+    private static const string GUIDE_PATH = "$profile:ForestEncounters\\ConfigGuide.txt";
     static const float EMISSION_MIN = 0.25;
     static const float EMISSION_MAX = 3.0;
     
@@ -216,6 +240,8 @@ class FEConfig
         {
             MakeDirectory(DIR_PATH);
         }
+
+        WriteConfigGuide();
         
         if (FileExist(FILE_PATH))
         {
@@ -253,6 +279,14 @@ class FEConfig
         if (d.PlayerHintCooldownSeconds < 0.0) d.PlayerHintCooldownSeconds = 0.0;
 
         d.FogChanceBonus = Math.Clamp(d.FogChanceBonus, 0.0, 0.05);
+        d.PreFlushProbability = Math.Clamp(d.PreFlushProbability, 0.0, 1.0);
+        if (d.PreFlushWindowSeconds < 2.0) d.PreFlushWindowSeconds = 2.0;
+        if (d.PreFlushCueMinGapSeconds < 0.3) d.PreFlushCueMinGapSeconds = 0.3;
+        if (d.PreFlushCueMaxGapSeconds < d.PreFlushCueMinGapSeconds) d.PreFlushCueMaxGapSeconds = d.PreFlushCueMinGapSeconds;
+        d.PreFlushCancelRadius = Math.Clamp(d.PreFlushCancelRadius, 15.0, 200.0);
+        if (d.PreFlushMaxActive < 1) d.PreFlushMaxActive = 1;
+        if (d.PreFlushMaxPerMinute < 1) d.PreFlushMaxPerMinute = 1;
+        if (d.GunfirePreAlarmDelayMs < 0.0) d.GunfirePreAlarmDelayMs = 0.0;
         d.StickSnapWalkChancePerScan = Math.Clamp(d.StickSnapWalkChancePerScan, 0.0, 1.0);
         d.StickSnapRunChancePerScan = Math.Clamp(d.StickSnapRunChancePerScan, 0.0, 1.0);
         d.StickSnapWalkModifier = Math.Clamp(d.StickSnapWalkModifier, 0.0, 1.0);
@@ -316,6 +350,8 @@ class FEConfig
             d.GunfightMaxTriggers = 3;
             d.GunfightPlayerCooldownSeconds = 45.0;
             d.SilencedShotChance = 0.05;
+            d.PreFlushProbability = 0.5;
+            d.PreFlushWindowSeconds = 8.0;
             return;
         }
         if (name == "atmospheric")
@@ -328,6 +364,7 @@ class FEConfig
             d.RainChanceMultiplier = 0.5;
             d.GunfightMinTriggers = 3;
             d.GunfightMaxTriggers = 5;
+            d.PreFlushProbability = 0.85;
             return;
         }
         if (name == "chaotic")
@@ -340,6 +377,7 @@ class FEConfig
             d.GunfightPlayerCooldownSeconds = 15.0;
             d.SilencedShotChance = 0.2;
             d.GunfireChecksPerMinute = 360;
+            d.PreFlushWindowSeconds = 8.0;
             return;
         }
 
@@ -350,6 +388,171 @@ class FEConfig
     {
         if (!GetGame().IsServer()) return;
         JsonFileLoader<FEConfigData>.JsonSaveFile(FILE_PATH, Get());
+    }
+
+    static void WriteConfigGuide()
+    {
+        FileHandle file = OpenFile(GUIDE_PATH, FileMode.WRITE);
+        if (file == 0)
+        {
+            Print("[ForestEncounters] could not write config guide: " + GUIDE_PATH);
+            return;
+        }
+
+        FPrintln(file, "Forest Encounters - Config.json settings guide");
+        FPrintln(file, "Edit values in Config.json. Keep it valid JSON: do not add comments or remove commas/quotes.");
+        FPrintln(file, "Distances are metres; times are seconds unless the name ends in Ms. Chance values are 0.0 to 1.0 unless noted.");
+        FPrintln(file, "Preset values are applied at runtime and do not overwrite the saved Config.json values.");
+        FPrintln(file, "");
+
+        FPrintln(file, "GENERAL AND FOREST DETECTION");
+        FPrintln(file, "EnableBirdFlocks: Master switch for bird flocks, including ambient and gunfire flocks.");
+        FPrintln(file, "Preset: custom, quiet, atmospheric, or chaotic; presets override selected values while running.");
+        FPrintln(file, "EnableTreeDetector: Require actual nearby trees and place flocks at a tree; off uses a nearby random position.");
+        FPrintln(file, "ForestCheckRadius: Radius searched for trees when deciding whether a location counts as forest.");
+        FPrintln(file, "MinTreesForForest: Minimum number of trees required in the forest check radius.");
+        FPrintln(file, "MinForestSectors: Minimum compass directions containing trees; higher values favor forest interiors (1-8).");
+        FPrintln(file, "");
+
+        FPrintln(file, "AMBIENT FLOCKS AND MOVEMENT");
+        FPrintln(file, "ScanIntervalSeconds: Time between player scans; lower values react faster and increase server work.");
+        FPrintln(file, "BaseTriggerChance: Per-scan flock chance while walking/jogging before multipliers are applied.");
+        FPrintln(file, "SectorCooldownSeconds: Minimum time before ambient flocks can reuse a map sector.");
+        FPrintln(file, "SectorGridSize: Width of each ambient flock cooldown sector.");
+        FPrintln(file, "FlockFrequency: low, medium, or high; scales ambient chance and sector cooldown.");
+        FPrintln(file, "EmissionStrength: Scales birds emitted by each flock (0.25-3.0); very high values may hit particle caps.");
+        FPrintln(file, "StillSpeed: Movement below this speed is treated as standing still and cannot trigger an ambient flock.");
+        FPrintln(file, "SneakChanceMultiplier: Ambient chance multiplier between StillSpeed and MinSpeedToTrigger.");
+        FPrintln(file, "SprintSpeed: Speed at or above which movement is treated as sprinting.");
+        FPrintln(file, "SprintChanceMultiplier: Ambient chance multiplier while sprinting.");
+        FPrintln(file, "MinSprintSeconds: Continuous sprint time required before a sprint-trigger roll; a flock resets the timer.");
+        FPrintln(file, "ForestCacheSeconds: How long forest lookup results are cached for repeated checks.");
+        FPrintln(file, "MaxEventsPerMinute: Server-wide limit for ambient flock events per minute.");
+        FPrintln(file, "MinSpeedToTrigger: Speed separating slow/sneaking movement from normal walking/jogging.");
+        FPrintln(file, "");
+
+        FPrintln(file, "GUNFIRE FLOCKS");
+        FPrintln(file, "GunshotMinDistance: Minimum distance from a shooter at which a tree may host a gunfire flock.");
+        FPrintln(file, "GunshotMaxDistance: Maximum distance from a shooter at which a tree may host a gunfire flock.");
+        FPrintln(file, "GunfightQuietSeconds: Silence duration that ends a gunfight; further shots during it join the same fight.");
+        FPrintln(file, "GunfightJoinRadius: Maximum distance between shots for them to count as one gunfight.");
+        FPrintln(file, "GunfightPlayerCooldownSeconds: Delay before the same shooter can start another gunfight.");
+        FPrintln(file, "EnableLocationCooldown: Prevent a shooter from repeatedly starting gunfights at the same location.");
+        FPrintln(file, "LocationCooldownRadius: Radius around a locked gunfight location that blocks new gunfights.");
+        FPrintln(file, "LocationResetDistance: Distance the lock owner must move from the location before its lock is cleared.");
+        FPrintln(file, "SilencedShotChance: Chance that a suppressed shot counts toward starting or joining gunfire activity.");
+        FPrintln(file, "GunfightMinTriggers: Minimum number of flocks scheduled in a gunfight.");
+        FPrintln(file, "GunfightMaxTriggers: Maximum number of flocks scheduled in a gunfight.");
+        FPrintln(file, "GunfightMinGapSeconds: Minimum delay between scheduled gunfight flocks.");
+        FPrintln(file, "GunfightMaxGapSeconds: Maximum delay between scheduled gunfight flocks.");
+        FPrintln(file, "GunfireMaxPerMinute: Separate limit for gunfire flocks; does not use MaxEventsPerMinute.");
+        FPrintln(file, "GunfightTickMs: Interval for processing active gunfights; lower gives tighter timing and more checks.");
+        FPrintln(file, "GunfightFirstFlockDelayMs: Delay from the first shot to the first flock of a gunfight.");
+        FPrintln(file, "GunfightRetryDelayMs: Delay before retrying a gunfire tree check that found no suitable forest.");
+        FPrintln(file, "GunfightMaxMisses: Failed forest checks allowed before a gunfight is abandoned.");
+        FPrintln(file, "GunfireChecksPerMinute: Limit on all gunfire tree checks, including checks that find no suitable tree.");
+        FPrintln(file, "");
+
+        FPrintln(file, "ENVIRONMENT, PREDATORS, HINTS AND RANGE");
+        FPrintln(file, "DawnDuskChanceMultiplier: Ambient flock multiplier from 05:00-07:59 and 18:00-20:59.");
+        FPrintln(file, "NightChanceMultiplier: Ambient flock multiplier from 21:00-04:59.");
+        FPrintln(file, "RainChanceMultiplier: Ambient flock multiplier at full rain; light rain scales between 1.0 and this value.");
+        FPrintln(file, "WinterChanceMultiplier: Ambient flock multiplier in December-February.");
+        FPrintln(file, "SummerChanceMultiplier: Ambient flock multiplier in June-August.");
+        FPrintln(file, "WildlifeRainMultiplier: Wildlife-call multiplier at full rain; 1.0 leaves wildlife rates unchanged.");
+        FPrintln(file, "PredatorsSuppressFlocks: Skip ambient flocks when a wolf or bear is near the player; gunfire is unaffected.");
+        FPrintln(file, "PredatorAvoidRadius: Distance around a player in which wolves or bears suppress ambient flocks.");
+        FPrintln(file, "PlayerHints: Show a short message to the player responsible for an ambient or gunfire flock.");
+        FPrintln(file, "PlayerHintCooldownSeconds: Minimum interval between hints to the same player.");
+        FPrintln(file, "NetworkBroadcastRadius: Maximum distance to send flock and wildlife effects; crow sounds cap at 800 m.");
+        FPrintln(file, "FogChanceBonus: Extra ambient chance per scan at full fog, added after multipliers; 0 disables the bonus.");
+        FPrintln(file, "");
+
+        FPrintln(file, "PRE-FLUSH WARNINGS");
+        FPrintln(file, "EnablePreFlushWarnings: Allow ambient flocks to begin with alarm cues before flushing.");
+        FPrintln(file, "PreFlushProbability: Chance a passed ambient flock roll starts warnings instead of flushing immediately.");
+        FPrintln(file, "PreFlushWindowSeconds: Time from the first warning to the flock commit if the owner stays nearby.");
+        FPrintln(file, "PreFlushCueMinGapSeconds: Minimum interval between server warning cues; intervals tighten toward the commit.");
+        FPrintln(file, "PreFlushCueMaxGapSeconds: Maximum interval between server warning cues; intervals tighten toward the commit.");
+        FPrintln(file, "PreFlushCancelRadius: If the triggering player moves farther from the tree than this, the warning settles without a flock.");
+        FPrintln(file, "PreFlushSettleCue: Play one quiet call when a cancelled warning settles.");
+        FPrintln(file, "PreFlushMaxActive: Maximum number of ambient warning sequences pending at once.");
+        FPrintln(file, "PreFlushMaxPerMinute: Maximum ambient warning sequences started per minute.");
+        FPrintln(file, "EnableGunfirePreAlarm: Play one short alarm cue before the first flock in a gunfight.");
+        FPrintln(file, "GunfirePreAlarmDelayMs: Delay from the first shot to its pre-alarm cue; it is capped to arrive before the first flock.");
+        FPrintln(file, "");
+
+        FPrintln(file, "STICK SNAPS");
+        FPrintln(file, "EnableStickSnaps: Enable branch snaps caused by walking or running through woods.");
+        FPrintln(file, "StickSnapWalkChancePerScan: Per-scan chance for a walking snap before the walk modifier.");
+        FPrintln(file, "StickSnapRunChancePerScan: Per-scan chance for a running snap.");
+        FPrintln(file, "StickSnapWalkModifier: Additional multiplier applied to walking snaps only.");
+        FPrintln(file, "StickSnapCooldownSeconds: Minimum time between stick snaps for an individual player.");
+        FPrintln(file, "StickSnapWalkRadius: Maximum distance at which nearby players hear a walking snap.");
+        FPrintln(file, "StickSnapRunRadius: Maximum distance at which nearby players hear a running snap.");
+        FPrintln(file, "StickSnapMaxPerMinute: Server-wide cap on stick snaps per minute.");
+        FPrintln(file, "");
+
+        FPrintln(file, "OWLS");
+        FPrintln(file, "EnableOwls: Enable rare owl calls during night hours.");
+        FPrintln(file, "OwlChancePerScan: Per-scan chance for an owl call during the active hours.");
+        FPrintln(file, "OwlCooldownSeconds: Minimum time between owl calls for an individual player.");
+        FPrintln(file, "OwlMinHoots: Minimum number of hoots in an owl call sequence.");
+        FPrintln(file, "OwlMaxHoots: Maximum number of hoots in an owl call sequence.");
+        FPrintln(file, "OwlMinGapSeconds: Minimum gap between hoots in the same sequence.");
+        FPrintln(file, "OwlMaxGapSeconds: Maximum gap between hoots in the same sequence.");
+        FPrintln(file, "OwlMinDistance: Minimum distance from the player to the owl call.");
+        FPrintln(file, "OwlMaxDistance: Maximum distance from the player to the owl call.");
+        FPrintln(file, "");
+
+        FPrintln(file, "WOLF HOWLS");
+        FPrintln(file, "EnableWolfHowls: Enable rare wolf-pack howls during night hours.");
+        FPrintln(file, "WolfHowlChancePerScan: Per-scan chance for a wolf howl during the active hours.");
+        FPrintln(file, "WolfHowlCooldownSeconds: Minimum time between wolf howls for an individual player.");
+        FPrintln(file, "");
+
+        FPrintln(file, "DAWN CHORUS");
+        FPrintln(file, "EnableDawnChorus: Enable short songbird call sequences during dawn hours.");
+        FPrintln(file, "DawnChorusChancePerScan: Per-scan chance for a dawn chorus sequence.");
+        FPrintln(file, "DawnChorusCooldownSeconds: Minimum time between dawn chorus sequences for an individual player.");
+        FPrintln(file, "DawnChorusMinCalls: Minimum number of calls in a chorus sequence.");
+        FPrintln(file, "DawnChorusMaxCalls: Maximum number of calls in a chorus sequence.");
+        FPrintln(file, "DawnChorusMinGapSeconds: Minimum gap between calls in the same sequence.");
+        FPrintln(file, "DawnChorusMaxGapSeconds: Maximum gap between calls in the same sequence.");
+        FPrintln(file, "DawnChorusMinDistance: Minimum distance from the player to a chorus call.");
+        FPrintln(file, "DawnChorusMaxDistance: Maximum distance from the player to a chorus call.");
+        FPrintln(file, "");
+
+        FPrintln(file, "CARRION AND SCATTER");
+        FPrintln(file, "EnableCarrion: Enable scavenger birds gathering at eligible deaths.");
+        FPrintln(file, "CarrionSiteSeconds: Base lifetime of a carrion site.");
+        FPrintln(file, "CarrionPlayerKillBonusSeconds: Extra carrion-site lifetime after a player kill.");
+        FPrintln(file, "CarrionFlockIntervalSeconds: Time between flocks returning to an active carrion site.");
+        FPrintln(file, "CarrionMaxSites: Maximum number of active carrion sites at once.");
+        FPrintln(file, "CarrionMaxPerMinute: Server-wide cap on carrion flocks per minute.");
+        FPrintln(file, "CarrionChecksPerMinute: Cap on death-triggered forest checks for new carrion sites.");
+        FPrintln(file, "CarrionRequireForest: Require a forest at the death location; off allows open-ground sites.");
+        FPrintln(file, "CarrionOnZombies: Allow zombie deaths to create carrion sites; off avoids frequent zombie-corpse events.");
+        FPrintln(file, "CarrionFlockHeight: Base height of carrion birds above the carcass.");
+        FPrintln(file, "CarrionFlockHeightJitter: Random height variation for carrion flocks around the base height.");
+        FPrintln(file, "CarrionCircleFull: Allow the full-density circling formation.");
+        FPrintln(file, "CarrionCircleSparse: Allow the sparse circling formation.");
+        FPrintln(file, "CarrionCircleThin: Allow the thin circling formation; at least one circle style must be enabled.");
+        FPrintln(file, "EnableCarrionCircleSpacing: Merge nearby carcasses into an existing circle by extending its lifetime.");
+        FPrintln(file, "CarrionCircleSpacingMeters: Distance within which a new carcass extends an existing circle when spacing is enabled.");
+        FPrintln(file, "EnableCarrionScatter: Let players entering an active scatter radius startle carrion birds away.");
+        FPrintln(file, "CarrionScatterRadius: Distance from a carcass that triggers birds to scatter.");
+        FPrintln(file, "CarrionScatterQuietSeconds: Time the scatter area must remain empty before the birds can be startled again.");
+        FPrintln(file, "");
+
+        FPrintln(file, "TESTING AND LOGGING");
+        FPrintln(file, "DebugLogging: Write detailed mod events and periodic statistics to Debug.log and the server RPT.");
+        FPrintln(file, "TestMode: Bypass ambient speed/chance gates and use TestCooldownSeconds; intended for private testing.");
+        FPrintln(file, "AdminTestEvents: Watch for administrator test-event requests; leave off on public servers.");
+        FPrintln(file, "TestCooldownSeconds: Sector cooldown used in TestMode.");
+        FPrintln(file, "StatsIntervalSeconds: Interval between periodic performance and event statistics log entries.");
+
+        CloseFile(file);
     }
 }
 

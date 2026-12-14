@@ -59,5 +59,16 @@ modded class PlayerBase
 
 			FEManager.Get().PlayCarrionScatter(scatterPos, scatterDebug);
 		}
+
+		if (rpc_type == FERPC.PRE_FLUSH)
+		{
+			vector treePos;
+			int cueKind; // Named differently from the WILDLIFE 'kind' above: Enforce Script forbids re-declaring a name in the same method scope
+			bool chain;
+			bool preFlushDebug;
+			if (!ctx.Read(treePos) || !ctx.Read(cueKind) || !ctx.Read(chain) || !ctx.Read(preFlushDebug)) return;
+
+			FEManager.Get().PlayPreFlushCueClient(treePos, cueKind, chain, preFlushDebug);
+		}
 	}
 }
